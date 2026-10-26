@@ -13,6 +13,7 @@ export type ShareStatementPdfOptions = {
   customerName?: string;
   statementPdfHint?: Customer360StatementPdfHint | null;
   expectOpenStatementLines?: boolean;
+  /** Fresh ERP PDF each share (default true). */
   bypassPdfCache?: boolean;
   /** Optional short note sent after share (opens WhatsApp with text only). */
   customerPhone?: string | null;
@@ -39,7 +40,7 @@ export async function shareCustomerStatementPdf(
     customerDisplayName: options.customerName,
     statementPdfHint: options.statementPdfHint,
     expectOpenStatementLines: options.expectOpenStatementLines,
-    bypassPdfCache: options.bypassPdfCache,
+    bypassPdfCache: options.bypassPdfCache !== false,
   });
 
   await Sharing.shareAsync(uri, {

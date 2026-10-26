@@ -18,6 +18,7 @@ import {
   type ModuleRegistryEntry,
 } from "../modules/registry";
 import { colorForModuleKey, resolveBootstrapIcon } from "./icons";
+import { boardTabsPath, dashboardBoardPath } from "./dashboardRoutes";
 
 export type ModuleScreenType = "module" | "dashboard" | "report_list" | string;
 
@@ -291,7 +292,7 @@ function dashboardRouteFor(mod: MobileModuleConfig): string {
   const tabIds = resolveBoardTabIds(mod);
   // Desk board_tabs → Sales Dashboard chrome (chips + Overview/Performance/Trends)
   if (tabIds.length > 0) {
-    return `/board-tabs/${encodeURIComponent(mod.key)}`;
+    return boardTabsPath(mod.key);
   }
   const id = String(
     mod.config?.dashboard_id ||
@@ -299,7 +300,7 @@ function dashboardRouteFor(mod: MobileModuleConfig): string {
       mod.key ||
       ""
   ).trim();
-  return `/dashboard-board/${encodeURIComponent(id || mod.key)}`;
+  return dashboardBoardPath(id || mod.key);
 }
 
 function pushBuiltIn(
@@ -349,6 +350,13 @@ function pushBuiltIn(
   }
 
   const section = mod.section || entry.section;
+  const looksLikeDeskBoard =
+    Boolean(mod.config?.dashboard_id) ||
+    /receivable|inventory|collection|payable|sales|purchase|vat|_overview/i.test(
+      `${mod.key} ${mod.route_key}`
+    );
+  const useDashboard =
+    looksLikeDeskBoard && entry.route === "/(tabs)";
   items.push({
     id: entry.hubFeatureId,
     key: mod.key,
@@ -356,11 +364,11 @@ function pushBuiltIn(
     subtitle: mod.subtitle || entry.defaultSubtitle || "",
     icon: resolveBootstrapIcon(mod.icon_key, entry.icon),
     color: entry.color,
-    route: entry.route,
+    route: useDashboard ? dashboardRouteFor(mod) : entry.route,
     section,
     sectionLabel: sectionLabelFor(mod, section),
     hubFeatureId: entry.hubFeatureId,
-    screenType: "module",
+    screenType: useDashboard ? "dashboard" : "module",
     config: mod.config,
   });
 }

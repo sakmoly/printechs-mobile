@@ -28,7 +28,6 @@ export default function DashboardScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      refetchUserProfile();
       if (!PHASE2_FEATURES.push || !pushEnabled) return;
       const receivedSubscription =
         Notifications.addNotificationReceivedListener(() => {

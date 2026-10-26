@@ -123,7 +123,7 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
   },
   backdropTap: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   sheet: {
     backgroundColor: RECEIVABLES.card,

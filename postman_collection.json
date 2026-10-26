@@ -79,7 +79,31 @@
           }
         },
         {
-          "name": "Territory Receivables",
+          "name": "Territory Receivables List (mobile)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/method/erp_analysis.receivables.get_territory_receivables_list?company={{company}}&territory={{territory}}&limit=50&offset=0&sort=overdue_desc&include_summary=1",
+              "host": ["{{baseUrl}}"],
+              "path": [
+                "api",
+                "method",
+                "erp_analysis.receivables.get_territory_receivables_list"
+              ],
+              "query": [
+                { "key": "company", "value": "{{company}}" },
+                { "key": "territory", "value": "{{territory}}" },
+                { "key": "limit", "value": "50" },
+                { "key": "offset", "value": "0" },
+                { "key": "sort", "value": "overdue_desc" },
+                { "key": "include_summary", "value": "1" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Territory Receivables (legacy)",
           "request": {
             "method": "GET",
             "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],

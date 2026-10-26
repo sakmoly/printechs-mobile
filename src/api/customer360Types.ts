@@ -24,6 +24,8 @@ export type Customer360 = {
     company: string;
     from_date?: string;
     to_date?: string;
+    /** Mobile: receivables list row seed vs full get_customer_360. */
+    profile_source?: "receivables_drill_seed" | "customer_360";
   };
   /** From get_customer_360.statement — server PDF method + kwargs for WhatsApp share. */
   statement_pdf?: Customer360StatementPdfHint | null;
@@ -491,29 +493,26 @@ function normalizeReceivablesBlock(
     root.avg_monthly_sales
   );
 
-  // Average monthly payments / collections from this customer
+  // Average monthly collections — only explicit monthly fields (YTD totals reconciled in enrich)
   let avg_monthly_paid = firstNum(
     source.avg_monthly_paid,
     source.monthly_paid,
+    source.monthly_receivable,
     source.avg_monthly_collection,
     source.monthly_collection,
     source.average_monthly_payment,
-    // legacy / misnamed BA fields still accepted
-    source.monthly_receivable,
     statement.avg_monthly_paid,
     statement.monthly_collection,
-    statement.total_collected,
+    statement.monthly_receivable,
     root.avg_monthly_paid,
-    root.monthly_collection
+    root.monthly_collection,
+    root.monthly_receivable
   );
 
   if (avg_monthly_sales == null) {
     avg_monthly_sales = avgOfNumbers(root.charts?.sales);
   }
-  if (avg_monthly_paid == null) {
-    avg_monthly_paid = avgOfNumbers(root.charts?.collection);
-  }
-  // If BA only sent a yearly collection total, convert later in enrich
+  // avg_monthly_paid: filled from merged YTD chart in enrichCustomer360FromLive
 
   const hasAny =
     outstanding != null ||

@@ -74,6 +74,12 @@ type Props = {
   contentPaddingBottom: number;
   /** Total due from territory bar KPI (680.9K). */
   territoryCardTotal?: number;
+  /** From `get_territory_receivables_list` meta.summary (territory-wide totals). */
+  territorySummary?: {
+    total_outstanding?: number;
+    total_overdue?: number;
+    total_current?: number;
+  };
   listMode?: "full" | "overdue_only";
 };
 
@@ -86,6 +92,7 @@ export function TerritoryReceivablesListPanel({
   onRefresh,
   contentPaddingBottom,
   territoryCardTotal,
+  territorySummary,
   listMode = "full",
 }: Props) {
   const [query, setQuery] = useState("");
@@ -126,15 +133,27 @@ export function TerritoryReceivablesListPanel({
     () => cleaned.reduce((s, r) => s + rowOutstanding(r), 0),
     [cleaned]
   );
-  const totalDue =
-    territoryCardTotal != null && territoryCardTotal > 0
+  const summaryOutstanding = Number(territorySummary?.total_outstanding);
+  const summaryOverdue = Number(territorySummary?.total_overdue);
+  const summaryCurrent = Number(territorySummary?.total_current);
+  const hasSummary =
+    Number.isFinite(summaryOutstanding) && summaryOutstanding > 0;
+
+  const totalDue = hasSummary
+    ? summaryOutstanding
+    : territoryCardTotal != null && territoryCardTotal > 0
       ? territoryCardTotal
       : sumOutstanding;
-  const overdueTotal = overdueRows.reduce(
-    (s, r) => s + (rowOverdueAmount(r) || rowOutstanding(r)),
-    0
-  );
-  const currentTotal = Math.max(0, totalDue - overdueTotal);
+  const overdueTotal = hasSummary && Number.isFinite(summaryOverdue)
+    ? summaryOverdue
+    : overdueRows.reduce(
+        (s, r) => s + (rowOverdueAmount(r) || rowOutstanding(r)),
+        0
+      );
+  const currentTotal =
+    hasSummary && Number.isFinite(summaryCurrent)
+      ? summaryCurrent
+      : Math.max(0, totalDue - overdueTotal);
 
   const sections = useMemo(() => {
     const out: { title: string; key: string; data: AnalysisRow[]; overdue: boolean }[] = [];

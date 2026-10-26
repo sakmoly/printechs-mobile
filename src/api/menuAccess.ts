@@ -77,7 +77,15 @@ export const HUB_ACCESS: Record<string, HubAccessSpec> = {
   },
   employees: { menuKey: "AO-00024" },
   catalogue: { menuKey: "AO-00031" },
-  approvals: { menuKey: "AO-00023" },
+  approvals: {
+    menuKey: "AO-00023",
+    labelPatterns: [
+      /erp_analysis\.approvals\./i,
+      /get_all_approvals/i,
+      /approve_document/i,
+      /approvals\.inbox/i,
+    ],
+  },
   settings: { menuKey: "AO-00025" },
   dashboard: { menuKey: "AO-00022" },
   /** Desk AO: erp_analysis.tax.get_vat_dashboard */

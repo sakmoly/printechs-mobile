@@ -178,7 +178,7 @@ export function InventoryDashboardScreen({ title, subtitle }: Props) {
   );
 
   return (
-    <SafeScreen aboveTabBar includeTop={false} style={styles.container}>
+    <SafeScreen includeTop={false} style={styles.container}>
       <InventoryAppBar
         title={screenTitle}
         subtitle={screenSubtitle}

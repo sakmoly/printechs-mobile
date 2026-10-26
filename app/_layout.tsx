@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import { Stack, useRouter, useSegments } from "expo-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { appQueryClient } from "../src/api/queryClient";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useFonts } from "expo-font";
 import {
@@ -24,16 +25,7 @@ import { isModuleEnabled } from "../src/api/mobileConfig";
 import { usePushRegistration } from "../src/notifications/usePushRegistration";
 import { useBootstrapReady } from "../src/hooks/useBootstrap";
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      refetchOnWindowFocus: true,
-      staleTime: 60_000,
-      gcTime: 10 * 60_000,
-    },
-  },
-});
+const queryClient = appQueryClient;
 
 export default function RootLayout() {
   const router = useRouter();

@@ -58,7 +58,11 @@ export default function EmployeesScreen() {
         renderItem={({ item }) => (
           <TouchableOpacity
             style={styles.card}
-            onPress={() => router.push(`/employee-profile/${item.name}`)}
+            onPress={() =>
+              router.push(
+                `/more/employee-profile/${encodeURIComponent(item.name)}` as never
+              )
+            }
           >
             <View style={styles.avatar}>
               {item.image ? (

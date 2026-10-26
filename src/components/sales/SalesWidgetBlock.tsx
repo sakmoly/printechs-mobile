@@ -1,12 +1,9 @@
 import React from "react";
-import { View, StyleSheet } from "react-native";
 import type { SalesWidgetEntry } from "../../screens/sales/buildSalesSections";
 import type { SalesByDrillScope } from "../../utils/salesByDivisionDrill";
 import { SalesTrendChart } from "./SalesTrendChart";
 import { SalesByTabs } from "./SalesByTabs";
 import { ManagementAttentionStrip } from "./ManagementAttentionStrip";
-import { SalesKpiCard } from "./SalesKpiCard";
-
 type Props = {
   entry: SalesWidgetEntry;
   showLy?: boolean;
@@ -41,20 +38,10 @@ export function SalesWidgetBlock({ entry, showLy = true, salesByScope }: Props) 
     case "LIST":
       return <ManagementAttentionStrip entry={entry} />;
     case "KPI":
-      return (
-        <View style={styles.kpiWrap}>
-          <SalesKpiCard
-            payload={entry.payload}
-            label={entry.label}
-            showLy={showLy}
-          />
-        </View>
-      );
+      // Overview KPIs render in SalesKpiRowGrid (2-column) at top of screen.
+      return null;
     default:
       return null;
   }
 }
 
-const styles = StyleSheet.create({
-  kpiWrap: { marginBottom: 10 },
-});

@@ -85,6 +85,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 10,
     marginBottom: 10,
+    alignItems: "stretch",
   },
-  spacer: { flex: 1 },
+  spacer: { flex: 1, minWidth: 0 },
 });

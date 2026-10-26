@@ -49,7 +49,7 @@ export function SalesAppBar({
         <ScreenHeaderNav
           color={SALES.title}
           buttonBackground="#f1f5f9"
-          showHome={false}
+          showHome
         />
         <View style={styles.titles}>
           <Text style={styles.title} numberOfLines={1}>

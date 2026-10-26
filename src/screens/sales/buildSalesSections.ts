@@ -171,8 +171,22 @@ export function buildSalesWidgetEntries(
     const t = normalizeWidgetType(payload.widget_type || "");
     if (!t || t === "LINK" || t === "HEADER") continue;
     const slot = inferLayoutSlot(mapKey, t);
-    // Overview KPIs only via catalog — avoids duplicate COGS / extra bootstrap keys
-    if (slot === "overview_kpi") continue;
+    if (slot === "overview_kpi") {
+      ordered.push({
+        key: mapKey,
+        label: String(payload.label || mapKey),
+        sortOrder: (payload.config?.sort_order as number) ?? 500,
+        widgetType: "KPI",
+        layout: slot,
+        payload: stampWidgetPayload(
+          applyKpiMetricsToPayload(payload, mapKey),
+          mapKey,
+          String(payload.label || mapKey)
+        ),
+      });
+      consumed.add(norm);
+      continue;
+    }
     ordered.push({
       key: mapKey,
       label: String(payload.label || mapKey),
@@ -241,7 +255,17 @@ export function partitionSalesLayout(entries: SalesWidgetEntry[]): SalesLayout {
   };
 
   for (const entry of entries) {
-    const slot = entry.layout || inferLayoutSlot(entry.key, entry.widgetType);
+    let slot = entry.layout || inferLayoutSlot(entry.key, entry.widgetType);
+    const t = normalizeWidgetType(entry.widgetType);
+    if (
+      t === "KPI" &&
+      slot !== "trend" &&
+      slot !== "attention" &&
+      slot !== "sales_by" &&
+      slot !== "summary_donut"
+    ) {
+      slot = "overview_kpi";
+    }
     switch (slot) {
       case "overview_kpi":
         layout.overviewKpis.push(entry);
@@ -265,7 +289,46 @@ export function partitionSalesLayout(entries: SalesWidgetEntry[]): SalesLayout {
 
   layout.salesBy.sort((a, b) => salesByRank(a) - salesByRank(b));
   layout.summaryDonuts = dedupeSummaryDonutByLabel(layout.summaryDonuts);
-  return layout;
+  return coalesceSalesOverviewKpis(layout);
+}
+
+/** KPI tiles mis-slotted as otherBlocks render full-width — merge into overview grid. */
+function coalesceSalesOverviewKpis(layout: SalesLayout): SalesLayout {
+  const merged: SalesWidgetEntry[] = [...layout.overviewKpis];
+  const rest: SalesWidgetEntry[] = [];
+
+  for (const block of layout.otherBlocks) {
+    const t = normalizeWidgetType(block.widgetType);
+    const slot =
+      block.layout || inferLayoutSlot(block.key, block.widgetType || t);
+    const isOverviewKpi =
+      t === "KPI" &&
+      slot !== "trend" &&
+      slot !== "attention" &&
+      slot !== "sales_by" &&
+      slot !== "summary_donut";
+    if (isOverviewKpi) {
+      merged.push({
+        ...block,
+        layout: "overview_kpi",
+        widgetType: "KPI",
+      });
+    } else {
+      rest.push(block);
+    }
+  }
+
+  if (merged.length === layout.overviewKpis.length) {
+    return layout;
+  }
+
+  return {
+    ...layout,
+    overviewKpis: dedupeOverviewKpiByLabel(
+      merged.sort((a, b) => a.sortOrder - b.sortOrder)
+    ),
+    otherBlocks: rest,
+  };
 }
 
 export function buildSalesLayout(

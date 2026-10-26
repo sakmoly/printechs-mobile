@@ -37,8 +37,14 @@ export async function pdfLikelyHasStatementBody(
   uri: string
 ): Promise<boolean | null> {
   try {
-    const info = await getInfoAsync(uri, { size: true });
-    const size = info.size ?? 0;
+    const info = await getInfoAsync(uri);
+    const sized = info as { exists?: boolean; size?: number };
+    const size =
+      sized.exists === false
+        ? 0
+        : typeof sized.size === "number"
+          ? sized.size
+          : 0;
     if (size < 800) return false;
 
     const maxRead = Math.min(size, 320_000);

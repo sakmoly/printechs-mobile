@@ -24,7 +24,7 @@ export function openInventoryStockByBrand(
 ): void {
   const territory = String(scope.selectedTerritory || "").trim();
   router.push({
-    pathname: "/(tabs)/inventory-stock-by-brand",
+    pathname: "/more/inventory-stock-by-brand",
     params: {
       company: scope.company || "",
       from_date: scope.from_date || "",
@@ -42,7 +42,7 @@ export function openInventoryItemStock(
 ): void {
   const territory = String(scope.selectedTerritory || "").trim();
   router.push({
-    pathname: "/(tabs)/inventory-stock-by-brand",
+    pathname: "/more/inventory-stock-by-brand",
     params: {
       company: scope.company || "",
       from_date: scope.from_date || "",
@@ -62,7 +62,7 @@ export function openInventoryWidgetDetail(
   if (!widgetKey) return;
   const territory = String(scope.selectedTerritory || "").trim();
   router.push({
-    pathname: "/(tabs)/inventory-widget-detail",
+    pathname: "/more/inventory-widget-detail",
     params: {
       widget_key: widgetKey,
       title: scope.title || "",

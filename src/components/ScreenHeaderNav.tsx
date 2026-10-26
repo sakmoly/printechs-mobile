@@ -68,7 +68,7 @@ export function ScreenHeaderNav({
           style={btnStyle}
           accessibilityLabel="Home"
         >
-          <Ionicons name="home-outline" size={22} color={color} />
+          <Ionicons name="home" size={22} color={color} />
         </TouchableOpacity>
       ) : null}
     </View>

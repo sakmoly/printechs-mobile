@@ -300,8 +300,17 @@ export async function fetchDashboardBoardData(
   };
 
   try {
+    const t0 = Date.now();
     const response = await callBoardApi(params);
     const normalized = normalizeBoardPayload(response, { ...req, company });
+    if (__DEV__) {
+      const ms = Date.now() - t0;
+      console.log(
+        `[board-data] ${req.dashboard_id || "home"} ${ms}ms`,
+        Object.keys(normalized.widgets || {}).length,
+        "widgets"
+      );
+    }
     if (__DEV__) {
       const rawRoot = unwrapBoardMessage(response);
       const rawWidgets = rawRoot?.widgets;

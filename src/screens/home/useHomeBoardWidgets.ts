@@ -17,12 +17,10 @@ import {
   partitionMissingHomeKeys,
 } from "./homeWidgetCatalog";
 import { isBoardWidgetsLoading } from "../shared/boardWidgetLoading";
-import {
-  buildDashboardScopeKey,
-  useScopeSyncedWidgetMap,
-} from "../shared/dashboardScopeSync";
 import { mergeWidgetFallbackMap } from "../shared/mergeWidgetFallbackMap";
 import { useWidgetFallbackQueries } from "../shared/useWidgetFallbackQueries";
+import { preferWidgetPayload } from "../../utils/widgetPayload";
+import type { DashboardWidgetDataResponse } from "../../api/dashboardWidgetData";
 
 const BOARD_ID = "home";
 const DEFER_SECONDARY_MS = 1200;
@@ -100,7 +98,7 @@ export function useHomeBoardWidgets(
     enabled: allowDeferredFetch && !priorityStillLoading,
   });
 
-  const widgetMap = useMemo(
+  const fallbackMerged = useMemo(
     () =>
       mergeWidgetFallbackMap(
         deferredFallback.widgetMap,
@@ -109,6 +107,19 @@ export function useHomeBoardWidgets(
       ),
     [deferredFallback.widgetMap, deferredFallback.fallbackQueries, deferredMissing]
   );
+
+  const widgetMap = useMemo(() => {
+    const out: Record<string, DashboardWidgetDataResponse> = {};
+    for (const [key, value] of Object.entries(boardQuery.widgets || {})) {
+      if (value) out[key] = value;
+    }
+    for (const [key, value] of Object.entries(fallbackMerged)) {
+      if (!value) continue;
+      const picked = preferWidgetPayload(out[key], value);
+      if (picked) out[key] = picked;
+    }
+    return out;
+  }, [boardQuery.widgets, fallbackMerged]);
 
   const missingKeys = useMemo(
     () => [...priorityMissing, ...deferredMissing],
@@ -133,35 +144,22 @@ export function useHomeBoardWidgets(
     deferredMissing.length > 0 &&
     deferredFallback.anyFallbackLoading;
 
-  const scopeKey = buildDashboardScopeKey(params);
   const fallbackBusy =
     anyPriorityFallbackLoading || anyDeferredFallbackLoading;
-  const { displayMap, scopePending } = useScopeSyncedWidgetMap({
-    scopeKey,
-    widgetMap,
-    boardFetching: boardQuery.isFetching,
-    fallbackFetching: fallbackBusy,
-    boardHasData: Boolean(boardQuery.data),
-  });
 
-  const stillFetching =
-    scopePending ||
-    boardQuery.isFetching ||
-    fallbackBusy;
+  const stillFetching = boardQuery.isFetching || fallbackBusy;
 
   return {
     widgetDefs,
-    widgetMap: displayMap,
-    isLoading:
-      scopePending ||
-      isBoardWidgetsLoading(
-        boardQuery.isLoading && !boardQuery.data,
-        Boolean(boardQuery.data),
-        anyPriorityFallbackLoading,
-        Object.keys(displayMap).length,
-        displayMap,
-        stillFetching
-      ),
+    widgetMap,
+    isLoading: isBoardWidgetsLoading(
+      boardQuery.isLoading && !boardQuery.data,
+      Boolean(boardQuery.data),
+      anyPriorityFallbackLoading,
+      Object.keys(widgetMap).length,
+      widgetMap,
+      stillFetching
+    ),
     isFetching: stillFetching,
     refreshBoard: boardQuery.refreshBoard,
     missingKeys,

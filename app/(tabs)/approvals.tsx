@@ -220,6 +220,7 @@ export default function ApprovalsScreen() {
         customer: String(customerId),
         company,
         customerName: item.customer_name,
+        bypassPdfCache: true,
       });
     } catch (error: any) {
       Alert.alert(
@@ -911,8 +912,7 @@ export default function ApprovalsScreen() {
 
             {/* Action Buttons */}
             <View style={styles.creditModalActions}>
-              {creditData?.customer_overdue &&
-                creditData?.customer_overdue > 0 && (
+              {(creditData?.customer_overdue ?? 0) > 0 && (
                   <>
                     <TouchableOpacity
                       style={[

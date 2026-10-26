@@ -3,7 +3,11 @@
  */
 
 import type { MobileWidgetConfig } from "../../types/bootstrap";
-import { catalogItemMatchesBootstrap } from "../../utils/catalogBootstrapMatch";
+import {
+  catalogItemMatchesBootstrap,
+  normalizeCatalogKey,
+} from "../../utils/catalogBootstrapMatch";
+import { normalizeWidgetType } from "../../widgets/types";
 import { catalogKeysToFetchWithContent } from "../../utils/catalogKeysToFetch";
 
 export type HomeLayoutSlot =
@@ -27,7 +31,13 @@ export type HomeCatalogItem = {
 export const HOME_WIDGET_CATALOG: HomeCatalogItem[] = [
   {
     key: "home_total_sales_kpi",
-    aliases: ["total_sales_kpi", "sales_ytd_kpi", "sales_mtd_kpi", "net_sales_kpi"],
+    aliases: [
+      "total_sales_kpi",
+      "sales_ytd_kpi",
+      "sales_mtd_kpi",
+      "net_sales_kpi",
+      "sales_card",
+    ],
     label: "Total Sales (SAR)",
     type: "KPI",
     sort_order: 10,
@@ -35,7 +45,7 @@ export const HOME_WIDGET_CATALOG: HomeCatalogItem[] = [
   },
   {
     key: "home_total_receivables_kpi",
-    aliases: ["total_receivables_kpi", "receivables_total_kpi"],
+    aliases: ["total_receivables_kpi", "receivables_total_kpi", "receivables_card"],
     label: "Total Receivables (SAR)",
     type: "KPI",
     sort_order: 20,
@@ -43,7 +53,7 @@ export const HOME_WIDGET_CATALOG: HomeCatalogItem[] = [
   },
   {
     key: "home_total_inventory_kpi",
-    aliases: ["total_inventory_kpi", "inventory_value_kpi"],
+    aliases: ["total_inventory_kpi", "inventory_value_kpi", "inventory_card"],
     label: "Total Inventory Value (SAR)",
     type: "KPI",
     sort_order: 30,
@@ -189,17 +199,42 @@ export function mergeHomeWidgetDefs(
       layout,
       config: { ...(existing?.config || {}), ...(w.config || {}) },
     });
-    if (w.type === "KPI" && !layout) {
-      if (/health/.test(k)) byKey.get(k)!.layout = "health";
-      else if (/margin|ratio|cash|net_profit/.test(k)) {
-        byKey.get(k)!.layout = "key_indicator";
-      } else if (!/health/.test(k)) {
-        byKey.get(k)!.layout = "business_kpi";
+    const row = byKey.get(k)!;
+    if (!row.layout) {
+      for (const c of HOME_WIDGET_CATALOG) {
+        const ids = [c.key, ...(c.aliases || [])].map(normalizeCatalogKey);
+        if (ids.includes(k)) {
+          row.layout = c.layout;
+          row.aliases = row.aliases ?? c.aliases;
+          break;
+        }
       }
     }
-    if (/trend/.test(k)) byKey.get(k)!.layout = "trend";
-    if (/insight/.test(k)) byKey.get(k)!.layout = "quick_insight";
-    if (/activ/.test(k)) byKey.get(k)!.layout = "recent_activity";
+    const typeNorm = normalizeWidgetType(String(w.type || row.type || ""));
+    if (!row.layout && typeNorm === "KPI") {
+      if (/health/.test(k)) row.layout = "health";
+      else if (/margin|ratio|cash|net_profit/.test(k)) {
+        row.layout = "key_indicator";
+      } else if (!/health/.test(k)) {
+        row.layout = "business_kpi";
+      }
+    }
+    if (
+      !row.layout &&
+      (typeNorm === "EXPANDABLE" ||
+        typeNorm === "PIE" ||
+        typeNorm === "DONUT" ||
+        typeNorm === "TABLE") &&
+      (/_card$/i.test(k) ||
+        /^(sales_card|receivables_card|inventory_card|payables_card|purchases_card)/.test(
+          k
+        ))
+    ) {
+      row.layout = "business_kpi";
+    }
+    if (/trend/.test(k)) row.layout = "trend";
+    if (/insight/.test(k)) row.layout = "quick_insight";
+    if (/activ/.test(k)) row.layout = "recent_activity";
   }
   return [...byKey.values()].sort(
     (a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999)

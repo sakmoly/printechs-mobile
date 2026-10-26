@@ -11,7 +11,7 @@ import {
   type MobileDimension,
   type MobileModules,
 } from "../api/mobileConfig";
-import { isKnownModuleKey, resolveModuleEntry } from "../modules/registry";
+import { resolveModuleEntry } from "../modules/registry";
 import {
   getFilterableDimensions,
   resolveDimensions,
@@ -100,7 +100,7 @@ export function useFilterableDimensions(): ResolvedDimension[] {
 
 /** Non-hook helpers for layouts / non-React code */
 export function isBootstrapModuleEnabled(key: string): boolean {
-  const { loaded, moduleMap, bootstrap } = useBootstrapStore.getState();
+  const { loaded, moduleMap } = useBootstrapStore.getState();
   const mobileConfig = useAuthStore.getState().mobileConfig;
 
   if (loaded && Object.keys(moduleMap).length > 0) {
@@ -111,9 +111,10 @@ export function isBootstrapModuleEnabled(key: string): boolean {
     if (entry?.configModule && moduleMap[entry.configModule] !== undefined) {
       return moduleMap[entry.configModule] !== false;
     }
-    if (bootstrap?.source === "bootstrap" && isKnownModuleKey(key)) {
-      return false;
-    }
+    return isConfigModuleEnabled(
+      mobileConfig,
+      (entry?.configModule || key) as keyof MobileModules
+    );
   }
   return isConfigModuleEnabled(mobileConfig, key as keyof MobileModules);
 }

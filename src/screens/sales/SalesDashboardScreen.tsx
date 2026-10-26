@@ -22,6 +22,7 @@ import type {
   SalesFilterBarHandle,
 } from "../../components/sales/SalesFilterBar";
 import { SalesKpiRowGrid } from "../../components/sales/SalesKpiRowGrid";
+import { SalesSectionHeader } from "../../components/sales/SalesSectionHeader";
 import { SalesTrendChart } from "../../components/sales/SalesTrendChart";
 import { SalesByTabs } from "../../components/sales/SalesByTabs";
 import { ManagementAttentionStrip } from "../../components/sales/ManagementAttentionStrip";
@@ -201,7 +202,7 @@ export function SalesDashboardScreen({ title, subtitle }: Props) {
   );
 
   return (
-    <SafeScreen aboveTabBar includeTop={false} style={styles.container}>
+    <SafeScreen includeTop={false} style={styles.container}>
       <SalesAppBar
         title={screenTitle}
         subtitle={screenSubtitle}
@@ -253,13 +254,17 @@ export function SalesDashboardScreen({ title, subtitle }: Props) {
         ) : null}
 
         {!loadState.showLoading && layout.overviewKpis.length > 0 ? (
-          <SalesKpiRowGrid
-            items={layout.overviewKpis}
-            showLy={showLy}
-            listScope={kpiListScope}
-            openSoKpi={openSoKpiReconcile}
-            openSoKpiLoading={openSoKpiLoading}
-          />
+          <View style={styles.overviewSection}>
+            <SalesSectionHeader title="Overview" />
+            <SalesKpiRowGrid
+              items={layout.overviewKpis}
+              columns={2}
+              showLy={showLy}
+              listScope={kpiListScope}
+              openSoKpi={openSoKpiReconcile}
+              openSoKpiLoading={openSoKpiLoading}
+            />
+          </View>
         ) : null}
 
         {layout.trend ? <SalesTrendChart entry={layout.trend} /> : null}
@@ -315,6 +320,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingTop: 8,
     paddingBottom: 96,
+  },
+  overviewSection: {
+    marginBottom: 4,
   },
   loading: {
     alignItems: "center",

@@ -18,6 +18,10 @@ import { RankingCard } from "../components/RankingCard";
 import { formatCurrency } from "../utils/currency";
 import { Fonts, Type } from "../theme/typography";
 import { navigateToModule } from "../modules/navigateToModule";
+import {
+  openHubDashboardRoute,
+  pushDashboardBoard,
+} from "../modules/dashboardRoutes";
 import type { WidgetRenderProps } from "./types";
 import { resolveChartColors } from "./chartColors";
 import { LySummaryBanner } from "./LySummaryBanner";
@@ -847,15 +851,18 @@ export function LinkWidget(props: WidgetRenderProps) {
   const onPress = () => {
     if (disabled) return;
     if (kind === "dashboard") {
-      router.push(`/dashboard-board/${encodeURIComponent(target)}` as any);
+      pushDashboardBoard(target);
       return;
     }
     if (kind === "report_list") {
-      router.push(`/report-list/${encodeURIComponent(target)}` as any);
+      router.push(
+        `/more/report-list/${encodeURIComponent(target)}` as any
+      );
       return;
     }
     if (kind === "route") {
-      router.push(target as any);
+      const path = target.startsWith("/") ? target : `/${target}`;
+      openHubDashboardRoute(path);
       return;
     }
     navigateToModule(target);

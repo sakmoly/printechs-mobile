@@ -38,7 +38,7 @@ export function InventoryAppBar({ title, subtitle, onFilterPress }: Props) {
         <ScreenHeaderNav
           color={INVENTORY.title}
           buttonBackground="#f1f5f9"
-          showHome={false}
+          showHome
         />
         <View style={styles.titles}>
           <Text style={styles.title} numberOfLines={1}>

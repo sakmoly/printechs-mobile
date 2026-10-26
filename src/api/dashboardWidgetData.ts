@@ -276,11 +276,22 @@ export function inferPreviousFromChange(
 
 function hasLyAbsolute(payload: DashboardWidgetDataResponse): boolean {
   if (payload.chart?.summary?.value_ly != null) return true;
-  if (payload.kpis?.some((k) => k.previous != null)) return true;
+  if (
+    payload.kpis?.some(
+      (k) =>
+        k.previous != null ||
+        k.change_pct != null ||
+        (k as { change_percentage?: number | null }).change_percentage != null
+    )
+  ) {
+    return true;
+  }
   if (payload.rows?.some((r) => r.previous != null)) return true;
   if (payload.chart?.series?.some((p) => p.value_ly != null)) return true;
   return false;
 }
+
+const LEGACY_LY_DASHBOARD_TIMEOUT_MS = 12_000;
 
 /**
  * Unwrap Frappe `{ message }` but do NOT drill into nested `data` —
@@ -1514,8 +1525,18 @@ async function enrichLyFromDashboard(
         });
       lyDashboardInflight.set(lyKey, dashPromise);
     }
-    const dash = await dashPromise;
+    const dash = await Promise.race([
+      dashPromise,
+      new Promise<null>((resolve) =>
+        setTimeout(() => resolve(null), LEGACY_LY_DASHBOARD_TIMEOUT_MS)
+      ),
+    ]);
     if (!dash || typeof dash !== "object" || Array.isArray(dash)) {
+      if (__DEV__ && dash === null) {
+        console.warn(
+          "[widget-ly] legacy get_complete_dashboard_data timed out — showing KPI without LY"
+        );
+      }
       return payload;
     }
     const dashKpis = Array.isArray((dash as any)?.kpis)

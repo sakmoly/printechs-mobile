@@ -4,6 +4,7 @@
  */
 
 import { PHASE2_FEATURES } from "../api/endpoints";
+import { canAccessHubFeature } from "../api/menuAccess";
 import { canAccessMenuObject, type MenuPermissionState } from "../store/auth";
 import { isBootstrapModuleEnabled } from "../hooks/useBootstrap";
 import { resolveModuleEntry } from "./registry";
@@ -25,7 +26,7 @@ export function resolveTabVisibility(
 
   const showApprovals =
     isBootstrapModuleEnabled("approvals") &&
-    canAccessMenuObject(permissions, "AO-00023") &&
+    canAccessHubFeature(permissions, "approvals") &&
     approvalsEntry?.shipped !== false;
 
   const showCatalogue =

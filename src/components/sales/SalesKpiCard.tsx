@@ -258,6 +258,7 @@ export function SalesKpiCard({
 const styles = StyleSheet.create({
   card: {
     flex: 1,
+    minWidth: 0,
     backgroundColor: SALES.card,
     borderRadius: 12,
     padding: 12,

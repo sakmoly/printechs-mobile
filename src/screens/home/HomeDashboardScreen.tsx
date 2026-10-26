@@ -1,4 +1,5 @@
 import React, {
+  useEffect,
   useMemo,
   useState,
   useCallback,
@@ -100,15 +101,25 @@ export function HomeDashboardScreen({
     [widgetDefs, widgetMap, selectedTerritory]
   );
 
+  useEffect(() => {
+    if (!__DEV__) return;
+    console.log("[home-layout]", {
+      mapKeys: Object.keys(widgetMap).length,
+      businessKpis: layout.businessKpis.length,
+      keyIndicators: layout.keyIndicators.length,
+      health: layout.healthGauges.length,
+      trend: layout.trend?.key ?? null,
+      otherBlocks: layout.otherBlocks.length,
+      otherKeys: layout.otherBlocks.slice(0, 12).map((b) => b.key),
+    });
+  }, [widgetMap, layout]);
+
   const businessKpiSections = useMemo(() => {
-    const groups = new Map<string, typeof layout.businessKpis>();
-    for (const item of layout.businessKpis) {
-      const title = item.sectionTitle?.trim() || "Business Overview";
-      const list = groups.get(title) || [];
-      list.push(item);
-      groups.set(title, list);
-    }
-    return [...groups.entries()].map(([title, items]) => ({ title, items }));
+    if (layout.businessKpis.length === 0) return [];
+    const items = [...layout.businessKpis].sort(
+      (a, b) => a.sortOrder - b.sortOrder
+    );
+    return [{ title: "Business Overview", items }];
   }, [layout.businessKpis]);
 
   const screenTitle =
@@ -224,10 +235,6 @@ export function HomeDashboardScreen({
           />
         ) : null}
 
-        {layout.healthGauges.length > 0 ? (
-          <HomeHealthGauges entries={layout.healthGauges} />
-        ) : null}
-
         {layout.trend ? <HomeTrendOverviewChart entry={layout.trend} /> : null}
 
         {layout.quickInsights ? (
@@ -236,6 +243,14 @@ export function HomeDashboardScreen({
 
         {layout.recentActivities ? (
           <HomeRecentActivities entry={layout.recentActivities} />
+        ) : null}
+
+        {layout.healthGauges.length > 0 &&
+        (layout.businessKpis.length > 0 ||
+          layout.trend ||
+          layout.keyIndicators.length > 0 ||
+          !isFetching) ? (
+          <HomeHealthGauges entries={layout.healthGauges} />
         ) : null}
 
         {!loadState.showLoading && (refreshing || freshness.label) ? (

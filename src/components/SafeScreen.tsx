@@ -1,10 +1,20 @@
 import React from "react";
-import { Platform, StatusBar, StyleProp, ViewStyle } from "react-native";
+import {
+  Platform,
+  StatusBar,
+  StyleProp,
+  StyleSheet,
+  TouchableOpacity,
+  ViewStyle,
+} from "react-native";
 import {
   SafeAreaView,
   type Edge,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
+import { useSegments } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
+import { goAppHome } from "./ScreenHeaderNav";
 
 type Props = {
   children: React.ReactNode;
@@ -20,7 +30,55 @@ type Props = {
   bottomExtra?: number;
   /** Tab navigator — tab bar clears system nav; no extra bottom pad on root */
   aboveTabBar?: boolean;
+  /**
+   * Floating home on stack drill screens (no tab bar).
+   * `auto` = show when route is outside `(tabs)`.
+   */
+  showStackHome?: boolean | "auto";
 };
+
+function useOutsideTabNavigator(): boolean {
+  const segments = useSegments();
+  const first = String(segments[0] ?? "");
+  return first !== "(tabs)" && first !== "(auth)";
+}
+
+function StackHomeFab() {
+  const insets = useSafeAreaInsets();
+  return (
+    <TouchableOpacity
+      style={[
+        stackHomeFabStyles.fab,
+        { bottom: systemHomeClearance(insets.bottom, 64) },
+      ]}
+      onPress={goAppHome}
+      activeOpacity={0.88}
+      accessibilityLabel="Home dashboard"
+      accessibilityRole="button"
+    >
+      <Ionicons name="home" size={22} color="#ffffff" />
+    </TouchableOpacity>
+  );
+}
+
+const stackHomeFabStyles = StyleSheet.create({
+  fab: {
+    position: "absolute",
+    right: 16,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: "#667eea",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#0f172a",
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+    zIndex: 40,
+  },
+});
 
 /**
  * Minimum bottom clearance so the system Home button / 3-button nav
@@ -80,13 +138,22 @@ export function SafeScreen({
   topExtra,
   edges,
   bottomExtra = 8,
-  aboveTabBar = false,
+  aboveTabBar,
+  showStackHome = "auto",
 }: Props) {
   const insets = useSafeAreaInsets();
+  const segments = useSegments();
+  const firstSegment = String(segments[0] ?? "");
+  const outsideTabs =
+    firstSegment !== "(tabs)" && firstSegment !== "(auth)";
+  const resolvedAboveTabBar =
+    aboveTabBar ?? firstSegment === "(tabs)";
+  const showFab =
+    showStackHome === true || (showStackHome === "auto" && outsideTabs);
   const resolvedEdges: Edge[] =
-    edges ?? (aboveTabBar ? [] : ["bottom"]);
+    edges ?? (resolvedAboveTabBar ? [] : ["bottom"]);
   const padBottom =
-    !aboveTabBar && resolvedEdges.includes("bottom")
+    !resolvedAboveTabBar && resolvedEdges.includes("bottom")
       ? systemHomeClearance(insets.bottom, bottomExtra)
       : undefined;
   const padTop = includeTop
@@ -102,6 +169,7 @@ export function SafeScreen({
       edges={resolvedEdges.filter((e) => e !== "bottom" && e !== "top")}
     >
       {children}
+      {showFab ? <StackHomeFab /> : null}
     </SafeAreaView>
   );
 }

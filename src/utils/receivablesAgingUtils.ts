@@ -17,6 +17,7 @@ import { rowIsTerritoryAggregate } from "./receivablesNavigation";
 import { useAuthStore } from "../store/auth";
 import type { AccessPermissionScope } from "../api/permissions";
 import { getTerritoryFilterOptions } from "../api/accessScope";
+import { resolveCompanyName } from "../api/apiResilience";
 
 export const RECEIVABLES_AGING_BAR_WIDGET = "receivables_aging_buckets_bar";
 
@@ -1178,7 +1179,188 @@ function finalizeBucketListPayload(
   );
 }
 
-const TERRITORY_RECEIVABLES_UI_BUDGET_MS = 55_000;
+const TERRITORY_RECEIVABLES_UI_BUDGET_MS = 18_000;
+/** Max wait for list + legacy race before overdue widget fallback. */
+const TERRITORY_DRILL_RACE_MS = 12_000;
+/** First paint — matches backend default for get_territory_receivables_list. */
+const TERRITORY_LIST_FIRST_PAGE_SIZE = 50;
+const TERRITORY_LIST_PAGE_SIZE = 100;
+const TERRITORY_LIST_MAX_CUSTOMERS = 500;
+const TERRITORY_DRILL_CACHE_MS = 5 * 60 * 1000;
+
+const territoryDrillCache = new Map<
+  string,
+  { at: number; data: DashboardWidgetDataResponse }
+>();
+
+export function peekTerritoryReceivablesDrillCache(
+  company: string | undefined,
+  territory: string
+): DashboardWidgetDataResponse | null {
+  const key = `${String(company || "").trim()}|${String(territory || "").trim()}`;
+  const hit = territoryDrillCache.get(key);
+  if (!hit || Date.now() - hit.at > TERRITORY_DRILL_CACHE_MS) return null;
+  return hit.data;
+}
+
+function saveTerritoryReceivablesDrillCache(
+  company: string | undefined,
+  territory: string,
+  data: DashboardWidgetDataResponse
+) {
+  const key = `${String(company || "").trim()}|${String(territory || "").trim()}`;
+  if (!key.endsWith("|")) {
+    territoryDrillCache.set(key, { at: Date.now(), data });
+  }
+}
+
+type TerritoryDrillHit =
+  | {
+      source: "list";
+      bundle: NonNullable<
+        Awaited<ReturnType<typeof fetchTerritoryReceivablesListPages>>
+      >;
+    }
+  | { source: "legacy"; res: Record<string, unknown> };
+
+/** List API and get_territory_receivables (fast path) in parallel — first win paints UI. */
+async function raceTerritoryListAndLegacy(opts: {
+  company?: string;
+  territory: string;
+  as_of_date?: string;
+  legacyLimit: number;
+}): Promise<TerritoryDrillHit | null> {
+  const listP = fetchTerritoryReceivablesListPages({
+    company: opts.company,
+    territory: opts.territory,
+    as_of_date: opts.as_of_date,
+    sort: "overdue_desc",
+    fetchAll: false,
+  });
+  const legacyP = fetchTerritoryReceivablesRaw({
+    company: opts.company,
+    territory: opts.territory,
+    limit: Math.min(opts.legacyLimit, 50),
+  });
+
+  return new Promise((resolve) => {
+    let listDone = false;
+    let legacyDone = false;
+    let hit: TerritoryDrillHit | null = null;
+
+    const maybeFinish = () => {
+      if (hit) {
+        resolve(hit);
+        return;
+      }
+      if (listDone && legacyDone) resolve(null);
+    };
+
+    listP
+      .then((bundle) => {
+        listDone = true;
+        if (bundle?.customers.length) {
+          hit = { source: "list", bundle };
+        }
+        maybeFinish();
+      })
+      .catch(() => {
+        listDone = true;
+        maybeFinish();
+      });
+
+    legacyP
+      .then((res) => {
+        legacyDone = true;
+        if (
+          !hit &&
+          res &&
+          extractTerritoryReceivablesList(res).length > 0
+        ) {
+          hit = { source: "legacy", res };
+        }
+        maybeFinish();
+      })
+      .catch(() => {
+        legacyDone = true;
+        maybeFinish();
+      });
+
+    setTimeout(() => resolve(hit), TERRITORY_DRILL_RACE_MS);
+  });
+}
+
+function unwrapTerritoryListPayload(
+  res: Record<string, unknown>
+): Record<string, unknown> {
+  const msg = res.message;
+  if (msg && typeof msg === "object") {
+    return msg as Record<string, unknown>;
+  }
+  return res;
+}
+
+/**
+ * `get_territory_receivables_list` — first page fast, optional remaining pages.
+ * Do not block UI on overdue widget; caller falls back to get_territory_receivables only when this returns null/empty.
+ */
+async function fetchTerritoryReceivablesListPages(opts: {
+  company?: string;
+  territory: string;
+  as_of_date?: string;
+  sort?: string;
+  /** false = limit 50 + summary only (first paint). true = paginate up to cap. */
+  fetchAll?: boolean;
+}): Promise<{
+  customers: unknown[];
+  meta: Record<string, unknown>;
+  currency: string;
+} | null> {
+  const { optimizedApis } = await import("../api/optimized-apis");
+  const territory = String(opts.territory || "").trim();
+  if (!territory) return null;
+
+  let offset = 0;
+  const all: unknown[] = [];
+  let meta: Record<string, unknown> = {};
+  let currency = "SAR";
+  const fetchAll = opts.fetchAll === true;
+
+  while (all.length < TERRITORY_LIST_MAX_CUSTOMERS) {
+    const pageLimit =
+      offset === 0 ? TERRITORY_LIST_FIRST_PAGE_SIZE : TERRITORY_LIST_PAGE_SIZE;
+    const res = await optimizedApis.getTerritoryReceivablesList({
+      company: opts.company,
+      territory,
+      limit: pageLimit,
+      offset,
+      sort: opts.sort ?? "overdue_desc",
+      as_of_date: opts.as_of_date,
+      include_summary: offset === 0,
+    });
+    if (!res) {
+      return all.length ? { customers: all, meta, currency } : null;
+    }
+    const body = unwrapTerritoryListPayload(res);
+    const pageMeta =
+      body.meta && typeof body.meta === "object"
+        ? (body.meta as Record<string, unknown>)
+        : {};
+    if (offset === 0) {
+      meta = pageMeta;
+      currency = String(pageMeta.currency || currency);
+    }
+    const page = extractTerritoryReceivablesList(body);
+    if (!page.length) break;
+    all.push(...page);
+    const hasMore = Boolean(pageMeta.has_more);
+    if (!fetchAll) break;
+    if (!hasMore || page.length < pageLimit) break;
+    offset += page.length;
+  }
+
+  return all.length ? { customers: all, meta, currency } : null;
+}
 
 function promiseWithTimeout<T>(
   promise: Promise<T>,
@@ -1377,7 +1559,16 @@ export async function fetchReceivablesTerritoryCustomers(opts: {
   to_date?: string;
   period?: string;
   limit?: number;
+  /** Paginate all list API pages (refresh). Default: first page only (50 + summary). */
+  fetchAll?: boolean;
 }): Promise<DashboardWidgetDataResponse> {
+  const auth = useAuthStore.getState();
+  const company = resolveCompanyName(
+    auth.permissions.scope?.company,
+    auth.user?.company,
+    opts.company
+  );
+
   const territory = String(opts.territory || "").trim();
   if (!territoryNameValidForDrill(territory)) {
     return shellCustomerListPayload(
@@ -1389,28 +1580,68 @@ export async function fetchReceivablesTerritoryCustomers(opts: {
 
   const limit = Math.min(opts.limit ?? 200, 300);
 
-  // One territory-scoped API first (tap Jeddah → only Jeddah). Overdue widget
-  // runs only when territory API is empty/slow — avoids loading “all” then refresh.
-  const res = await fetchTerritoryReceivablesRaw({
-    company: opts.company,
-    territory,
-    limit,
-  });
-
   let currency = "SAR";
   let territoryRows: AnalysisRow[] = [];
-  if (res) {
-    currency = String(res.currency || currency);
-    territoryRows = territoryReceivablesAllToRows(
-      extractTerritoryReceivablesList(res),
-      territory
-    );
+  let listMeta: Record<string, unknown> | undefined;
+  let listBundleCustomers = 0;
+  const fetchAll = opts.fetchAll === true;
+  const started = Date.now();
+
+  if (fetchAll) {
+    const listBundle = await fetchTerritoryReceivablesListPages({
+      company,
+      territory,
+      as_of_date: opts.to_date,
+      sort: "overdue_desc",
+      fetchAll: true,
+    });
+    if (listBundle?.customers.length) {
+      currency = listBundle.currency;
+      listMeta = listBundle.meta;
+      listBundleCustomers = listBundle.customers.length;
+      territoryRows = territoryReceivablesAllToRows(
+        listBundle.customers,
+        territory
+      );
+    }
+  } else {
+    const hit = await raceTerritoryListAndLegacy({
+      company,
+      territory,
+      as_of_date: opts.to_date,
+      legacyLimit: limit,
+    });
+    if (hit?.source === "list") {
+      currency = hit.bundle.currency;
+      listMeta = hit.bundle.meta;
+      listBundleCustomers = hit.bundle.customers.length;
+      territoryRows = territoryReceivablesAllToRows(
+        hit.bundle.customers,
+        territory
+      );
+    } else if (hit?.source === "legacy") {
+      currency = String(hit.res.currency || currency);
+      territoryRows = territoryReceivablesAllToRows(
+        extractTerritoryReceivablesList(hit.res),
+        territory
+      );
+    }
+  }
+
+  if (__DEV__ && territoryRows.length) {
+    console.log("[receivables] territory drill loaded", {
+      territory,
+      rows: territoryRows.length,
+      ms: Date.now() - started,
+      source: listBundleCustomers ? "territory_receivables_list" : "territory_receivables",
+    });
   }
 
   let overdueRows: AnalysisRow[] = [];
   if (!territoryRows.length) {
     const overduePayload = await fetchTerritoryCustomersViaDashboardWidget({
       ...opts,
+      company,
       limit,
     });
     currency =
@@ -1430,9 +1661,11 @@ export async function fetchReceivablesTerritoryCustomers(opts: {
   );
 
   if (merged.length) {
+    const fromListApi = listBundleCustomers > 0;
     const mode =
-      territoryRows.length > 0 ? "full" : "overdue_only";
-    return {
+      fromListApi || territoryRows.length > 0 ? "full" : "overdue_only";
+    const summary = listMeta?.summary;
+    const payload: DashboardWidgetDataResponse = {
       ...shellCustomerListPayload(
         RECEIVABLES_TERRITORY_CUSTOMERS_WIDGET,
         merged,
@@ -1440,12 +1673,25 @@ export async function fetchReceivablesTerritoryCustomers(opts: {
       ),
       meta: {
         currency,
-        source: territoryRows.length
-          ? "territory_receivables"
-          : "overdue_customers_table",
+        source: fromListApi
+          ? "territory_receivables_list"
+          : territoryRows.length
+            ? "territory_receivables"
+            : "overdue_customers_table",
         territory_list_mode: mode,
+        ...(listMeta?.total_customers != null
+          ? { total_customers: listMeta.total_customers }
+          : {}),
+        ...(summary && typeof summary === "object"
+          ? { territory_summary: summary }
+          : {}),
+        ...(listMeta?.has_more != null
+          ? { territory_list_has_more: Boolean(listMeta.has_more) }
+          : {}),
       },
     };
+    saveTerritoryReceivablesDrillCache(company, territory, payload);
+    return payload;
   }
 
   return shellCustomerListPayload(

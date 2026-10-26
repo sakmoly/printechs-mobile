@@ -210,7 +210,7 @@ export default function ECatalogueScreen() {
       }
       // Navigate to WebView screen
       router.push({
-        pathname: "/flip-web",
+        pathname: "/more/flip-web",
         params: { title: catalogue.title, url: flipUrl },
       });
     } catch (e: any) {
@@ -225,7 +225,7 @@ export default function ECatalogueScreen() {
       return;
     }
     router.push({
-      pathname: "/youtube-video",
+      pathname: "/more/youtube-video",
       params: {
         title: videoTitle || "Video",
         url: videoUrl,

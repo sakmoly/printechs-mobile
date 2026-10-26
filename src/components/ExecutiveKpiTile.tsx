@@ -1,5 +1,11 @@
 import React from "react";
-import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  ActivityIndicator,
+} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import {
   changeDirection,
@@ -22,6 +28,8 @@ type Props = {
   /** Currency display (default compact K/M). */
   currencyCompact?: boolean;
   currencyDecimals?: number;
+  /** Show spinner instead of em dash while value is still loading. */
+  loading?: boolean;
 };
 
 export function ExecutiveKpiTile({
@@ -37,36 +45,47 @@ export function ExecutiveKpiTile({
   valueColor,
   currencyCompact = true,
   currencyDecimals,
+  loading = false,
 }: Props) {
   const dir = changeDirection(changePct);
   const display =
-    format === "percent"
-      ? value == null
-        ? "—"
-        : `${Number(value).toFixed(1)}%`
-      : format === "number"
+    loading && value == null
+      ? null
+      : format === "percent"
         ? value == null
           ? "—"
-          : Number(value).toLocaleString("en-US")
-        : formatCurrency(value, currency, {
-            compact: currencyCompact,
-            decimals: currencyDecimals,
-          });
+          : `${Number(value).toFixed(1)}%`
+        : format === "number"
+          ? value == null
+            ? "—"
+            : Number(value).toLocaleString("en-US")
+          : formatCurrency(value, currency, {
+              compact: currencyCompact,
+              decimals: currencyDecimals,
+            });
 
   const body = (
     <View style={[styles.card, compact && styles.cardCompact]}>
       <Text style={styles.title} numberOfLines={1}>
         {title}
       </Text>
-      <Text
-        style={[
-          compact ? styles.valueCompact : styles.value,
-          valueColor ? { color: valueColor } : null,
-        ]}
-        numberOfLines={1}
-      >
-        {display}
-      </Text>
+      {display === null ? (
+        <ActivityIndicator
+          size="small"
+          color={valueColor || "#667eea"}
+          style={styles.valueLoader}
+        />
+      ) : (
+        <Text
+          style={[
+            compact ? styles.valueCompact : styles.value,
+            valueColor ? { color: valueColor } : null,
+          ]}
+          numberOfLines={1}
+        >
+          {display}
+        </Text>
+      )}
       {(changePct != null || previous != null) && (
         <View style={styles.deltaRow}>
           {changePct != null && (
@@ -142,6 +161,10 @@ const styles = StyleSheet.create({
   cardCompact: {
     minHeight: 80,
     padding: 12,
+  },
+  valueLoader: {
+    alignSelf: "flex-start",
+    marginVertical: 6,
   },
   title: {
     ...Type.label,

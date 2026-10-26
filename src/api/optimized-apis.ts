@@ -20,10 +20,17 @@ import { z } from "zod";
 import { isApiEnabled, isDimensionEnabled } from "./mobileConfig";
 import {
   filterBaParams,
+  markBaMethodMissing,
   pickBaParams,
   plainJsonClone,
+  resolveCompanyName,
   softParseOrRaw,
 } from "./apiResilience";
+import {
+  extractFrappeErrorMessage,
+  isBaPermissionDeniedError,
+  isMissingBaMethodError,
+} from "./baErrors";
 import { ERP_ANALYSIS } from "./endpoints";
 import { logger } from "../utils/logger";
 import { isNetworkOrTlsError } from "./serverUrl";
@@ -39,16 +46,17 @@ const COMPLETE_DASHBOARD_ATTEMPTS = 2;
 async function getWithNetworkRetry<T>(
   url: string,
   params?: Record<string, unknown>,
-  options?: { timeoutMs?: number; attempts?: number }
+  options?: { timeoutMs?: number; attempts?: number; silentError?: boolean }
 ): Promise<T> {
   const attempts = options?.attempts ?? COMPLETE_DASHBOARD_ATTEMPTS;
   const timeoutMs = options?.timeoutMs ?? COMPLETE_DASHBOARD_TIMEOUT_MS;
+  const silentAll = Boolean(options?.silentError);
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       return await http.get<T>(url, params, {
         timeout: timeoutMs,
-        silentError: attempt < attempts - 1,
+        silentError: silentAll || attempt < attempts - 1,
       });
     } catch (error) {
       lastError = error;
@@ -1884,6 +1892,7 @@ export const optimizedApis = {
     await shareCustomerStatementPdf({
       customer: customerInput,
       company: opts?.company,
+      bypassPdfCache: true,
     });
   },
 
@@ -2067,6 +2076,150 @@ export const optimizedApis = {
     }
   },
 
+  /** Paginated slim territory AR list (mobile territory drill). */
+  async getTerritoryReceivablesList(params: {
+    company?: string;
+    territory: string;
+    limit?: number;
+    offset?: number;
+    sort?: "outstanding_desc" | "overdue_desc" | "name_asc" | string;
+    as_of_date?: string;
+    include_summary?: boolean;
+  }): Promise<Record<string, unknown> | null> {
+    const methodLabel = "get_territory_receivables_list";
+    const disabled = getDisabledFallback(methodLabel, {
+      customers: [],
+      meta: {},
+    });
+    if (disabled.skip) {
+      return disabled.value as Record<string, unknown>;
+    }
+
+    const serverUrl = useAuthStore.getState().serverConfig.serverUrl;
+    http.setBaseUrl(serverUrl);
+    const accessToken = await oauthApi.getValidToken();
+    if (!accessToken) {
+      logger.warn("Territory receivables list skipped — no access token");
+      return null;
+    }
+
+    const auth = useAuthStore.getState();
+    const company = resolveCompanyName(
+      auth.permissions.scope?.company,
+      auth.user?.company,
+      params.company
+    );
+
+    const limit = Math.min(Math.max(params.limit ?? 50, 1), 100);
+    const offset = Math.max(params.offset ?? 0, 0);
+    const includeSummary =
+      params.include_summary !== false && offset === 0;
+
+    const rawPayload = {
+      company,
+      territory: params.territory,
+      limit,
+      offset,
+      sort: params.sort ?? "overdue_desc",
+      as_of_date: params.as_of_date,
+      include_summary: includeSummary,
+    } as Record<string, unknown>;
+
+    const queryPayload = baParams(
+      {
+        ...rawPayload,
+        include_summary: includeSummary ? 1 : 0,
+      },
+      [
+        "company",
+        "territory",
+        "limit",
+        "offset",
+        "sort",
+        "as_of_date",
+        "include_summary",
+      ]
+    );
+
+    const url = ERP_ANALYSIS.receivables.getTerritoryReceivablesList;
+    const normalize = (response: any) =>
+      (response.message != null ? response : { message: response }) as Record<
+        string,
+        unknown
+      >;
+
+    const logFailure = (error: unknown, via: "GET" | "POST") => {
+      const ax = error as { response?: { status?: number } };
+      const status = ax.response?.status;
+      const detail = extractFrappeErrorMessage(error);
+      if (isMissingBaMethodError(error)) {
+        markBaMethodMissing(methodLabel);
+        logger.warn(
+          `Territory receivables list unavailable (${via}) — method missing on server`
+        );
+        return;
+      }
+      if (isBaPermissionDeniedError(error)) {
+        logger.warn(
+          `Territory receivables list denied (${via}${status ? ` ${status}` : ""}) — enable can_view on erp_analysis.receivables.get_territory_receivables_list`
+        );
+        return;
+      }
+      logger.warn(
+        `Territory receivables list failed (${via}${status ? ` HTTP ${status}` : ""})`,
+        detail || (error as Error)?.message || "unknown error"
+      );
+    };
+
+    const postBody = baParams(rawPayload, [
+      "company",
+      "territory",
+      "limit",
+      "offset",
+      "sort",
+      "as_of_date",
+      "include_summary",
+    ]);
+    const listTimeoutMs = 10_000;
+
+    const tryGet = getWithNetworkRetry<any>(url, queryPayload, {
+      timeoutMs: listTimeoutMs,
+      attempts: 1,
+      silentError: true,
+    })
+      .then(normalize)
+      .catch((error) => {
+        logFailure(error, "GET");
+        return null;
+      });
+
+    const tryPost = http
+      .post<any>(url, postBody, {
+        timeout: listTimeoutMs,
+        silentError: true,
+      })
+      .then((response) => normalize(response.data))
+      .catch((error) => {
+        logFailure(error, "POST");
+        return null;
+      });
+
+    const first = await Promise.race([
+      tryGet.then((body) => (body ? { body, via: "GET" as const } : null)),
+      tryPost.then((body) => (body ? { body, via: "POST" as const } : null)),
+    ]);
+
+    if (first?.body) {
+      if (__DEV__) {
+        console.log(`[receivables] territory list ${first.via} ok`);
+      }
+      return first.body;
+    }
+
+    const [fromGet, fromPost] = await Promise.all([tryGet, tryPost]);
+    return fromGet ?? fromPost;
+  },
+
   async getTerritoryReceivables(params: {
     company?: string;
     territory: string;
@@ -2091,6 +2244,9 @@ export const optimizedApis = {
     }
 
     const cappedLimit = Math.min(Math.max(params.limit ?? 200, 1), 300);
+    const fastDrill = cappedLimit <= 100;
+    const timeoutMs = fastDrill ? 15_000 : COMPLETE_DASHBOARD_TIMEOUT_MS;
+    const attempts = fastDrill ? 1 : 2;
 
     try {
       const response = await getWithNetworkRetry<any>(
@@ -2099,7 +2255,7 @@ export const optimizedApis = {
           { ...params, limit: cappedLimit } as Record<string, unknown>,
           ["company", "territory", "limit", "offset", "sort"]
         ),
-        { timeoutMs: COMPLETE_DASHBOARD_TIMEOUT_MS, attempts: 2 }
+        { timeoutMs, attempts, silentError: fastDrill }
       );
       return (response.message || response) as Record<string, unknown>;
     } catch (error) {

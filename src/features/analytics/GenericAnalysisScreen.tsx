@@ -14,8 +14,9 @@ import {
   Platform,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import { router, useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { ScreenHeaderNav } from "../../components/ScreenHeaderNav";
 import { PeriodSelector } from "../../components/PeriodSelector";
 import { ExecutiveKpiTile } from "../../components/ExecutiveKpiTile";
 import { RankingCard } from "../../components/RankingCard";
@@ -160,9 +161,7 @@ export function GenericAnalysisScreen() {
         style={[styles.header, { paddingTop: topInset }]}
       >
         <View style={styles.headerRow}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-            <Ionicons name="arrow-back" size={22} color="#fff" />
-          </TouchableOpacity>
+          <ScreenHeaderNav />
           <View style={{ flex: 1 }}>
             <Text style={styles.headerTitle}>{title}</Text>
             <Text style={styles.headerSub}>

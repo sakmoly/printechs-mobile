@@ -2,10 +2,18 @@
  * Option A — navigate from a resolved More-hub item by screen_type.
  */
 
-import { router } from "expo-router";
 import { Alert } from "react-native";
 import type { ResolvedHubItem } from "./resolveHubItems";
 import { navigateToModule } from "./navigateToModule";
+import {
+  boardKeyForHubItem,
+  boardKeyFromHubRoute,
+  isHubBoardModuleKey,
+  moduleKeyFromBoardTabsRoute,
+  navigateTabsDrill,
+  openHubDashboardRoute,
+  pushDashboardBoard,
+} from "./dashboardRoutes";
 
 export function openHubItem(item: ResolvedHubItem): void {
   if (item.updateRequired || !item.route) {
@@ -17,20 +25,29 @@ export function openHubItem(item: ResolvedHubItem): void {
   }
 
   const type = String(item.screenType || "module").toLowerCase();
+  const route = String(item.route || "").trim();
 
   if (type === "report_list") {
-    router.push(item.route as any);
+    navigateTabsDrill(route);
     return;
   }
 
-  if (type === "dashboard") {
-    router.push(item.route as any);
+  const hasBoardRoute =
+    Boolean(boardKeyFromHubRoute(route)) ||
+    Boolean(moduleKeyFromBoardTabsRoute(route));
+
+  if (type === "dashboard" || hasBoardRoute || isHubBoardModuleKey(item.key)) {
+    if (hasBoardRoute) {
+      openHubDashboardRoute(route);
+    } else {
+      pushDashboardBoard(boardKeyForHubItem(item.key));
+    }
     return;
   }
 
-  // Built-in module screens
-  if (item.route.startsWith("/")) {
-    router.push(item.route as any);
+  // Built-in module screens (Customer 360, etc.)
+  if (route.startsWith("/")) {
+    navigateTabsDrill(route);
     return;
   }
 

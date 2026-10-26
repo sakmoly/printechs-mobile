@@ -12,6 +12,10 @@ import {
 } from "./dashboardTerritory";
 import type { AccessPermissionScope } from "../api/permissions";
 import { getTerritoryFilterOptions } from "../api/accessScope";
+import { seedCustomer360FromReceivablesRow } from "../hooks/useCustomer360";
+import { resolveCompanyName } from "../api/apiResilience";
+import { defaultPeriod } from "./period";
+import { pushDashboardBoard } from "../modules/dashboardRoutes";
 
 export type ReceivablesWidgetListScope = {
   widgetKey: string;
@@ -159,7 +163,7 @@ export function returnToReceivablesWidgetList(
     return;
   }
   router.replace({
-    pathname: "/(tabs)/receivables-widget-list",
+    pathname: "/more/receivables-widget-list",
     params: {
       widget_key: p.widget_key,
       title: p.title || "",
@@ -212,11 +216,29 @@ export function openCustomerFromRow(
   const returnParams = returnList
     ? receivablesListReturnParamsFromScope(returnList)
     : null;
+  if (returnParams) {
+    const ytd = defaultPeriod();
+    seedCustomer360FromReceivablesRow(row, {
+      customer,
+      company: resolveCompanyName(
+        state.permissions.scope?.company,
+        state.user?.company,
+        returnList?.company
+      ),
+      from_date: returnList?.from_date || ytd.from_date,
+      to_date: returnList?.to_date || ytd.to_date,
+      trust_party: true,
+    });
+  }
+  if (__DEV__) {
+    console.log("[nav] customer-360", { customer, fromDrill: Boolean(returnParams) });
+  }
   router.push({
-    pathname: "/(tabs)/customer-360",
+    pathname: "/more/customer-360",
     params: {
       customer,
       from_drill: "1",
+      trust_party: returnParams ? "1" : "",
       ...(returnParams || {}),
     },
   });
@@ -345,8 +367,15 @@ export function openReceivablesWidgetList(
   const territory =
     drill ||
     (selected && selected !== "__all__" ? selected : "");
+  if (__DEV__) {
+    console.log("[nav] receivables-widget-list", {
+      widgetKey: scope.widgetKey,
+      title: scope.title,
+      territory: territory || drill,
+    });
+  }
   router.push({
-    pathname: "/(tabs)/receivables-widget-list",
+    pathname: "/more/receivables-widget-list",
     params: {
       widget_key: scope.widgetKey,
       title: scope.title || "",
@@ -386,10 +415,7 @@ export function openReceivablesAgingBucketList(
 }
 
 export function openCollectionDashboard(): void {
-  router.push({
-    pathname: "/(tabs)/dashboard-board/[boardKey]",
-    params: { boardKey: "collection_overview" },
-  });
+  pushDashboardBoard("collection_overview");
 }
 
 export function filtersFromTerritoryParam(

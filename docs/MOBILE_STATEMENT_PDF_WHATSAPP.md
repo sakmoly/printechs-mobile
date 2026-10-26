@@ -110,10 +110,18 @@ Whitelisted methods (mobile tries in order):
 
 Deploy `get_statement_pdf` on the server for pixel-perfect Print Format output when the API is available.
 
+## Freshness (avoid stale SOA after payments)
+
+Every **Share PDF** call **re-fetches** from ERP by default (`bypassPdfCache` defaults to **true** on Customer 360, Approvals, and all share entry points). The app does **not** reuse the 15‑minute in-memory PDF cache unless a developer explicitly sets `bypassPdfCache: false`.
+
+Downloads also append a cache-bust query on `file_url` so proxies are less likely to return an old file for the same path.
+
+**Still not fixed on mobile alone:** if ERP returns an outdated PDF at a stable `/files/Statement_….pdf` path, the app will share whatever bytes the server generates. Backend should regenerate SOA on each `get_statement_pdf` call (see [BACKEND_CURSOR_SOA_GET_STATEMENT_PDF.md](./BACKEND_CURSOR_SOA_GET_STATEMENT_PDF.md)).
+
 ## User flow
 
 1. Tap **Share PDF (WhatsApp)** (Approvals credit modal) or **WhatsApp PDF** (Customer 360).
-2. App shows **Preparing PDF…** / **PDF…**, saves PDF to cache (server download or on-device).
+2. App shows **Preparing PDF…** / **PDF…**, downloads a **new** PDF from ERP (or on-device fallback in dev).
 3. OS share sheet opens → user selects **WhatsApp** → picks chat → PDF is sent as a document.
 
 ## Files (mobile)

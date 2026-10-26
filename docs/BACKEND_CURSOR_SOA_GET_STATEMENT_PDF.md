@@ -29,6 +29,7 @@ Implement or fix:
 2) PDF generation
    - Reuse the SAME code path as send_statement_pdf / desk "Statement Of Account" report
    - Scope: open outstanding invoices for customer (same as desktop SOA), NOT YTD sales-only filter
+   - **Regenerate on every API call** — do not return a previously saved File doc from before the latest payment/reconciliation (mobile always re-fetches; stale file_url caused paid invoices to reappear on WhatsApp).
    - Do NOT send email when called from get_statement_pdf
    - Return ONE of:
      { "file_url": "/files/Statement_<customer>.pdf" }   (preferred)

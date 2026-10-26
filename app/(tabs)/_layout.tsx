@@ -1,7 +1,7 @@
 import { Tabs, router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Platform, View, StyleSheet } from "react-native";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuthStore } from "../../src/store/auth";
 import { useBootstrapStore } from "../../src/store/bootstrap";
@@ -30,9 +30,6 @@ function TabIcon({
   );
 }
 
-/** Hide from tab bar but keep navigator mounted so the bar stays visible. */
-const HIDDEN_TAB = { href: null as null };
-
 export default function TabsLayout() {
   const permissions = useAuthStore((s) => s.permissions);
   const moduleMap = useBootstrapStore((s) => s.moduleMap);
@@ -45,6 +42,15 @@ export default function TabsLayout() {
     () => resolveTabVisibility(permissions),
     [permissions, moduleMap, loaded]
   );
+
+  useEffect(() => {
+    if (!__DEV__) return;
+    console.log("[tabs]", tabs, {
+      approvalsModule: tabs.approvals,
+      menuAO23: permissions.menus["AO-00023"],
+      permissionsLoaded: permissions.fetched,
+    });
+  }, [tabs, permissions]);
 
   const tabBarPaddingBottom = systemHomeClearance(insets.bottom, 6);
   const tabBarHeight = TAB_CONTENT_HEIGHT + tabBarPaddingBottom;
@@ -95,6 +101,12 @@ export default function TabsLayout() {
               focused={focused}
             />
           ),
+        }}
+        listeners={{
+          tabPress: (e) => {
+            e.preventDefault();
+            router.replace("/(tabs)");
+          },
         }}
       />
       <Tabs.Screen
@@ -166,26 +178,6 @@ export default function TabsLayout() {
           ),
         }}
       />
-
-      {/* Stack-style screens — tab bar stays visible */}
-      <Tabs.Screen name="dashboard-board/[boardKey]" options={HIDDEN_TAB} />
-      <Tabs.Screen name="board-tabs/[moduleKey]" options={HIDDEN_TAB} />
-      <Tabs.Screen name="report-list/[moduleKey]" options={HIDDEN_TAB} />
-      <Tabs.Screen name="customer-360" options={HIDDEN_TAB} />
-      <Tabs.Screen name="customer-statement" options={HIDDEN_TAB} />
-      <Tabs.Screen name="generic-analysis" options={HIDDEN_TAB} />
-      <Tabs.Screen name="user-profile" options={HIDDEN_TAB} />
-      <Tabs.Screen name="employee-profile/[id]" options={HIDDEN_TAB} />
-      <Tabs.Screen name="kpi-details" options={HIDDEN_TAB} />
-      <Tabs.Screen name="receivables-widget-list" options={HIDDEN_TAB} />
-      <Tabs.Screen name="sales-widget-list" options={HIDDEN_TAB} />
-      <Tabs.Screen name="vat-detail" options={HIDDEN_TAB} />
-      <Tabs.Screen name="inventory-widget-detail" options={HIDDEN_TAB} />
-      <Tabs.Screen name="inventory-stock-by-brand" options={HIDDEN_TAB} />
-      <Tabs.Screen name="inventory-item-stock" options={HIDDEN_TAB} />
-      <Tabs.Screen name="pdf-viewer" options={HIDDEN_TAB} />
-      <Tabs.Screen name="flip-web" options={HIDDEN_TAB} />
-      <Tabs.Screen name="youtube-video" options={HIDDEN_TAB} />
     </Tabs>
   );
 }

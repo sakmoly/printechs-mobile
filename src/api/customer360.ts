@@ -27,6 +27,15 @@ import {
   territoryFilters,
 } from "../utils/dashboardTerritory";
 import {
+  parseStatementLineAmount,
+  parseStatementLineOutstanding,
+} from "./customerStatement";
+import type { AnalysisRow } from "./genericAnalysisTypes";
+import {
+  rowOutstanding,
+  rowOverdueAmount,
+} from "../utils/receivablesRankingRows";
+import {
   getDemoCustomer360,
   getDemoCustomerSearch,
   isGenericCustomerLabel,
@@ -44,12 +53,20 @@ function looksLikeTableRank(id: string): boolean {
 }
 
 /** Map display name / link / rank row → ERPNext Customer name for APIs. */
-export async function resolveCustomerParty(input: string): Promise<string> {
+export async function resolveCustomerParty(
+  input: string,
+  options?: { trustAsErpName?: boolean }
+): Promise<string> {
   const trimmed = String(input || "").trim();
   if (!trimmed) return trimmed;
 
   const scope = useAuthStore.getState().permissions?.scope;
   if (isKnownTerritoryName(trimmed, scope)) {
+    return trimmed;
+  }
+
+  /** Receivables list rows already carry ERP `Customer.name` — skip pre-flight get. */
+  if (options?.trustAsErpName && !looksLikeTableRank(trimmed)) {
     return trimmed;
   }
 
@@ -276,6 +293,21 @@ function needsReceivablesEnrichment(data: Customer360): boolean {
   );
 }
 
+function needsReceivablesCore(ar: Customer360["receivables"]): boolean {
+  if (!ar) return true;
+  return ar.outstanding == null || ar.overdue == null;
+}
+
+/** Full customer statement is expensive — only when AR/sales still need it. */
+function needsStatementFetch(data: Customer360): boolean {
+  if (needsReceivablesCore(data.receivables)) return true;
+  if (isGenericCustomerLabel(data.customer?.name)) return true;
+  if (!hasAuthoritativeBaSales(data.sales) && needsSalesEnrichment(data)) {
+    return true;
+  }
+  return false;
+}
+
 /** BA often sends 0 instead of null for missing Today / MTD / YTD. */
 function isMissingPeriodSales(v: number | null | undefined): boolean {
   return v == null || v === 0;
@@ -320,18 +352,23 @@ async function reconcileSuspiciousSalesGp(
     from_date?: string;
     to_date?: string;
   },
-  party: string
+  party: string,
+  preloadedSales?: Awaited<
+    ReturnType<typeof fetchCustomerSalesFromInvoices>
+  > | null
 ): Promise<void> {
   if (!salesGpLooksLikeMissingCogs(next.sales)) return;
   const partyId = String(next.customer.id || party).trim();
   if (!partyId) return;
 
-  const fromInvoices = await fetchCustomerSalesFromInvoices({
-    customer: partyId,
-    company: params.company || next.meta.company || undefined,
-    from_date: params.from_date || `${new Date().getFullYear()}-01-01`,
-    to_date: params.to_date || toIsoDate(new Date()),
-  });
+  const fromInvoices =
+    preloadedSales ??
+    (await fetchCustomerSalesFromInvoices({
+      customer: partyId,
+      company: params.company || next.meta.company || undefined,
+      from_date: params.from_date || `${new Date().getFullYear()}-01-01`,
+      to_date: params.to_date || toIsoDate(new Date()),
+    }));
 
   if (
     fromInvoices?.gp != null &&
@@ -432,6 +469,41 @@ export function computeCustomerAvgMonthlySales(
   return months > 0 ? Number(ytd) / months : null;
 }
 
+/** Collections YTD (sum of calendar months Jan…as-of) ÷ months elapsed — matches YTD trend table. */
+export function computeCustomerAvgMonthlyPaid(
+  collection: number[] | null | undefined,
+  toDate?: string | null
+): number | null {
+  return sumYtdChartSeriesDividedByMonthsElapsed(collection, toDate);
+}
+
+/** Sum of YTD trend **Sales** months ÷ calendar months Jan…as-of (matches the table). */
+export function computeCustomerAvgMonthlySalesFromChart(
+  sales: number[] | null | undefined,
+  toDate?: string | null
+): number | null {
+  return sumYtdChartSeriesDividedByMonthsElapsed(sales, toDate);
+}
+
+function sumYtdChartSeriesDividedByMonthsElapsed(
+  series: number[] | null | undefined,
+  toDate?: string | null
+): number | null {
+  if (!Array.isArray(series) || !series.length) return null;
+  let ytdTotal = 0;
+  for (const v of series) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) ytdTotal += n;
+  }
+  if (ytdTotal <= 0) return null;
+  const end = toDate ? new Date(toDate) : new Date();
+  const endSafe = Number.isNaN(end.getTime()) ? new Date() : end;
+  const yearStart = toIsoDate(new Date(endSafe.getFullYear(), 0, 1));
+  const to = toIsoDate(endSafe);
+  const months = monthsBetweenInclusive(yearStart, to);
+  return months > 0 ? ytdTotal / months : null;
+}
+
 function toIsoDate(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -447,6 +519,18 @@ function salesInvoiceNetAmount(row: Record<string, unknown>): number {
         row.net_total ??
         row.base_grand_total ??
         row.grand_total
+    ) || 0
+  );
+}
+
+/** Invoiced amount for YTD month bars — grand total first (matches desk SOA / invoice totals). */
+function salesInvoiceChartMonthAmount(row: Record<string, unknown>): number {
+  return (
+    Number(
+      row.base_grand_total ??
+        row.grand_total ??
+        row.base_net_total ??
+        row.net_total
     ) || 0
   );
 }
@@ -476,7 +560,7 @@ function uniquePartyCandidates(id?: string, name?: string): string[] {
   return out;
 }
 
-/** Load Receive payments — tries Customer id and display name, with/without company. */
+/** Union Receive Payment Entry rows (customer id/name, ± company). */
 async function listCustomerPaymentEntries(opts: {
   partyCandidates: string[];
   company?: string;
@@ -493,8 +577,10 @@ async function listCustomerPaymentEntries(opts: {
     "base_received_amount",
     "payment_type",
   ];
+  const byName = new Map<string, Record<string, unknown>>();
 
   for (const party of opts.partyCandidates) {
+    if (!party) continue;
     for (const useCompany of [true, false]) {
       for (const paymentType of ["Receive", ""] as const) {
         const filters: unknown[] = [
@@ -528,14 +614,90 @@ async function listCustomerPaymentEntries(opts: {
             : Array.isArray(res?.message)
               ? res.message
               : [];
-          if (rows.length) return rows as Record<string, unknown>[];
+          for (const row of rows) {
+            if (!row || typeof row !== "object") continue;
+            const key = String((row as Record<string, unknown>).name || "").trim();
+            if (!key) continue;
+            if (!byName.has(key)) {
+              byName.set(key, row as Record<string, unknown>);
+            }
+          }
         } catch {
           /* next candidate */
         }
       }
     }
   }
-  return [];
+  return Array.from(byName.values());
+}
+
+const SI_LIST_FIELDS = [
+  "name",
+  "posting_date",
+  "grand_total",
+  "base_grand_total",
+  "net_total",
+  "base_net_total",
+];
+
+/** Union SI rows across customer id/name and with/without company filter. */
+async function listCustomerSalesInvoices(opts: {
+  partyCandidates: string[];
+  company?: string;
+  from_date: string;
+  to_date: string;
+  limit?: number;
+}): Promise<Record<string, unknown>[]> {
+  await prepare();
+  const limit = opts.limit ?? 5000;
+  const byName = new Map<string, Record<string, unknown>>();
+
+  for (const party of opts.partyCandidates) {
+    if (!party) continue;
+    for (const useCompany of [true, false]) {
+      const filters: unknown[] = [
+        ["customer", "=", party],
+        ["docstatus", "=", 1],
+        ["posting_date", ">=", opts.from_date],
+        ["posting_date", "<=", opts.to_date],
+      ];
+      if (useCompany && opts.company) {
+        filters.push(["company", "=", opts.company]);
+      }
+      try {
+        const res = await http.get<any>(
+          "/api/method/frappe.client.get_list",
+          {
+            doctype: "Sales Invoice",
+            fields: JSON.stringify(SI_LIST_FIELDS),
+            filters: JSON.stringify(filters),
+            limit_page_length: limit,
+            order_by: "posting_date asc",
+          },
+          { silentError: true }
+        );
+        const raw = unwrapFrappeMessage(res);
+        const rows = Array.isArray(raw)
+          ? raw
+          : Array.isArray(res?.message)
+            ? res.message
+            : [];
+        for (const row of rows) {
+          if (!row || typeof row !== "object") continue;
+          const key = String((row as Record<string, unknown>).name || "").trim();
+          const dedupeKey =
+            key ||
+            `${String((row as Record<string, unknown>).posting_date || "")}:${salesInvoiceChartMonthAmount(row as Record<string, unknown>)}`;
+          if (!byName.has(dedupeKey)) {
+            byName.set(dedupeKey, row as Record<string, unknown>);
+          }
+        }
+      } catch {
+        /* next candidate */
+      }
+    }
+  }
+  return Array.from(byName.values());
 }
 
 function paymentsToMonthlyBuckets(
@@ -569,21 +731,67 @@ function mergeCollectionSeries(
   return out;
 }
 
-/** Prefer BA/SDB monthly bars when present; use live SI only to fill zero months. */
+/** Prefer the higher month total when BA and live disagree (desk gross vs net). */
 function mergeSalesSeries(
   ba: number[] | undefined,
   live: number[] | undefined,
-  len: number,
-  preferBaWhenPositive: boolean
+  len: number
 ): number[] {
   const out: number[] = [];
   for (let i = 0; i < len; i++) {
     const b = ba?.[i] ?? 0;
     const l = live?.[i] ?? 0;
-    if (preferBaWhenPositive && b > 0) out.push(b);
-    else if (l > 0) out.push(l);
-    else if (b > 0) out.push(b);
+    if (l > 0 || b > 0) out.push(Math.max(l, b));
     else out.push(0);
+  }
+  return out;
+}
+
+function statementLineCountsAsInvoice(it: unknown): boolean {
+  if (!it || typeof it !== "object") return false;
+  const raw = it as Record<string, unknown>;
+  const voucher = String(raw.voucher_type || raw.type || "").trim();
+  if (voucher && /payment/i.test(voucher)) return false;
+  if (raw.invoice || raw.voucher_no || raw.sales_invoice) return true;
+  return parseStatementLineAmount(it) > 0;
+}
+
+function monthlySalesBucketsFromStatementItems(
+  items: unknown[] | undefined,
+  monthCount: number,
+  year: number
+): number[] {
+  const sales = Array.from({ length: monthCount }, () => 0);
+  if (!items?.length) return sales;
+  for (const it of items) {
+    if (!statementLineCountsAsInvoice(it)) continue;
+    let amt = Math.abs(parseStatementLineAmount(it));
+    if (amt <= 0) {
+      const open = parseStatementLineOutstanding(it);
+      if (open > 0) amt = open;
+    }
+    if (amt <= 0) continue;
+    const d = String(
+      (it as Record<string, unknown>).posting_date ??
+        (it as Record<string, unknown>).date ??
+        ""
+    ).slice(0, 10);
+    if (!d || !d.startsWith(String(year))) continue;
+    const mi = Number(d.slice(5, 7)) - 1;
+    if (mi < 0 || mi >= monthCount) continue;
+    sales[mi] += amt;
+  }
+  return sales;
+}
+
+function mergeStatementSalesIntoSeries(
+  sales: number[],
+  statementBuckets: number[]
+): number[] {
+  const len = Math.max(sales.length, statementBuckets.length);
+  const out: number[] = [];
+  for (let i = 0; i < len; i++) {
+    out.push(Math.max(sales[i] ?? 0, statementBuckets[i] ?? 0));
   }
   return out;
 }
@@ -627,47 +835,6 @@ async function fetchAvgMonthlyPaid(params: {
   }
 }
 
-function paidFromStatementItems(stmt: any): number | null {
-  if (!stmt || typeof stmt !== "object") return null;
-  const direct = Number(
-    stmt.total_collected ??
-      stmt.total_paid ??
-      stmt.collection_ytd ??
-      stmt.payments_total
-  );
-  if (Number.isFinite(direct) && direct >= 0) {
-    const from = String(stmt.from_date || "");
-    const to = String(stmt.to_date || toIsoDate(new Date()));
-    const months = monthsBetweenInclusive(from, to) || new Date().getMonth() + 1;
-    return direct / Math.max(1, months);
-  }
-
-  const items = Array.isArray(stmt.items) ? stmt.items : [];
-  if (!items.length) return null;
-
-  let paid = 0;
-  let hit = false;
-  for (const it of items) {
-    const voucher = String(it.voucher_type || it.type || it.remark || "");
-    const isPayment =
-      /payment/i.test(voucher) ||
-      it.credit > 0 ||
-      (Number(it.amount) < 0 && !it.invoice);
-    const amt = Number(
-      it.paid_amount ?? it.credit ?? (isPayment ? Math.abs(Number(it.amount) || 0) : 0)
-    );
-    if (isPayment && amt > 0) {
-      paid += amt;
-      hit = true;
-    }
-  }
-  if (!hit) return null;
-  const from = String(stmt.from_date || `${new Date().getFullYear()}-01-01`);
-  const to = String(stmt.to_date || toIsoDate(new Date()));
-  const months = monthsBetweenInclusive(from, to);
-  return months > 0 ? paid / months : null;
-}
-
 async function fetchCustomerMonthlyTrend(params: {
   customer: string;
   customer_name?: string;
@@ -689,72 +856,38 @@ async function fetchCustomerMonthlyTrend(params: {
   let collection = Array.from({ length: monthCount }, () => 0);
 
   try {
-    await prepare();
+    const parties = uniquePartyCandidates(
+      params.customer,
+      params.customer_name
+    );
 
-    const siFilters: unknown[] = [
-      ["customer", "=", params.customer],
-      ["docstatus", "=", 1],
-      ["posting_date", ">=", yearStart],
-      ["posting_date", "<=", to],
-    ];
-    if (params.company) siFilters.push(["company", "=", params.company]);
-
-    const siRes = await http.get<any>("/api/method/frappe.client.get_list", {
-      doctype: "Sales Invoice",
-      fields: JSON.stringify([
-        "posting_date",
-        "grand_total",
-        "base_grand_total",
-      ]),
-      filters: JSON.stringify(siFilters),
-      limit_page_length: 5000,
-      order_by: "posting_date asc",
+    const siRows = await listCustomerSalesInvoices({
+      partyCandidates: parties,
+      company: params.company,
+      from_date: yearStart,
+      to_date: to,
     });
-    const siRaw = unwrapFrappeMessage(siRes);
-    const siRows = Array.isArray(siRaw)
-      ? siRaw
-      : Array.isArray(siRes?.message)
-        ? siRes.message
-        : [];
     for (const row of siRows) {
       const d = String(row.posting_date || "");
       if (!d || d.length < 7) continue;
       const mi = Number(d.slice(5, 7)) - 1;
       if (mi < 0 || mi >= monthCount) continue;
-      sales[mi] += salesInvoiceNetAmount(row);
+      sales[mi] += salesInvoiceChartMonthAmount(row);
     }
 
-    const siLyFilters: unknown[] = [
-      ["customer", "=", params.customer],
-      ["docstatus", "=", 1],
-      ["posting_date", ">=", lyStart],
-      ["posting_date", "<=", lyEnd],
-    ];
-    if (params.company) siLyFilters.push(["company", "=", params.company]);
-
-    const siLyRes = await http.get<any>("/api/method/frappe.client.get_list", {
-      doctype: "Sales Invoice",
-      fields: JSON.stringify([
-        "posting_date",
-        "grand_total",
-        "base_grand_total",
-      ]),
-      filters: JSON.stringify(siLyFilters),
-      limit_page_length: 500,
-      order_by: "posting_date asc",
+    const siLyRows = await listCustomerSalesInvoices({
+      partyCandidates: parties,
+      company: params.company,
+      from_date: lyStart,
+      to_date: lyEnd,
+      limit: 500,
     });
-    const siLyRaw = unwrapFrappeMessage(siLyRes);
-    const siLyRows = Array.isArray(siLyRaw)
-      ? siLyRaw
-      : Array.isArray(siLyRes?.message)
-        ? siLyRes.message
-        : [];
     for (const row of siLyRows) {
       const d = String(row.posting_date || "");
       if (!d || d.length < 7) continue;
       const mi = Number(d.slice(5, 7)) - 1;
       if (mi < 0 || mi >= monthCount) continue;
-      sales_ly[mi] += salesInvoiceNetAmount(row);
+      sales_ly[mi] += salesInvoiceChartMonthAmount(row);
     }
 
     const peRows = await listCustomerPaymentEntries({
@@ -813,24 +946,22 @@ async function ensureCustomerChartsYtd(
   const hasBaSalesLy = Array.isArray(data.charts?.sales_ly);
   const hasBaGrowth = Array.isArray(data.charts?.sales_growth_pct);
 
-  /** Live SI + PE — source of truth for month sales (BA often sends 0 for skipped months). */
-  const live = await fetchCustomerMonthlyTrend(params);
+  const monthCount = endSafe.getMonth() + 1;
+  const salesSlice = padded.sales?.slice(0, monthCount) ?? [];
+  const skipLiveTrend =
+    salesSlice.some((n) => Number(n) > 0) &&
+    collectionSeriesHasValue(padded.collection?.slice(0, monthCount)) &&
+    (padded.sales?.length ?? 0) >= monthCount;
+
+  /** Live SI + PE — skip when BA charts already have YTD sales + collection. */
+  const live = skipLiveTrend ? null : await fetchCustomerMonthlyTrend(params);
 
   let sales = padded.sales;
   const len = padded.months?.length || padded.sales?.length || 0;
   let collection = padded.collection;
 
-  const preferBaChartSales =
-    hasAuthoritativeBaSales(data.sales) &&
-    collectionSeriesHasValue(padded.sales);
-
   if (live?.sales?.length && len > 0) {
-    sales = mergeSalesSeries(
-      padded.sales,
-      live.sales,
-      len,
-      preferBaChartSales
-    );
+    sales = mergeSalesSeries(padded.sales, live.sales, len);
   }
 
   if (live?.collection?.length && len > 0) {
@@ -938,39 +1069,12 @@ async function fetchCustomerSalesFromInvoices(params: {
     const from = yearStart;
     const to = params.to_date && params.to_date > todayIso ? params.to_date : todayIso;
 
-    const filters: unknown[] = [
-      ["customer", "=", params.customer],
-      ["docstatus", "=", 1],
-      ["posting_date", ">=", from],
-      ["posting_date", "<=", to],
-    ];
-    if (params.company) {
-      filters.push(["company", "=", params.company]);
-    }
-
-    const fields = [
-      "name",
-      "posting_date",
-      "grand_total",
-      "base_grand_total",
-      "net_total",
-      "base_net_total",
-    ];
-
-    const res = await http.get<any>("/api/method/frappe.client.get_list", {
-      doctype: "Sales Invoice",
-      fields: JSON.stringify(fields),
-      filters: JSON.stringify(filters),
-      limit_page_length: 5000,
-      order_by: "posting_date desc",
+    const rows = await listCustomerSalesInvoices({
+      partyCandidates: uniquePartyCandidates(params.customer),
+      company: params.company,
+      from_date: from,
+      to_date: to,
     });
-
-    const raw = unwrapFrappeMessage(res);
-    const rows = Array.isArray(raw)
-      ? raw
-      : Array.isArray(res?.message)
-        ? res.message
-        : [];
     if (!rows.length) {
       return null;
     }
@@ -1195,6 +1299,7 @@ async function enrichCustomer360FromLive(
     company?: string;
     from_date?: string;
     to_date?: string;
+    onPartial?: (data: Customer360) => void;
   }
 ): Promise<Customer360> {
   let next: Customer360 = {
@@ -1204,170 +1309,169 @@ async function enrichCustomer360FromLive(
     receivables: base.receivables ? { ...base.receivables } : null,
   };
 
+  let statementItemsForChart: unknown[] | null = null;
+
   const party = params.customer || next.customer.id || next.customer.name;
 
   const scope = useAuthStore.getState().permissions?.scope;
-  if (
-    (needsIdentityEnrichment(next) || next.customer.credit_limit == null) &&
-    !isKnownTerritoryName(party, scope)
-  ) {
-    const shell = await fetchCustomerDocShell(party);
-    if (shell) {
-      next.customer = {
-        ...shell.customer,
-        ...next.customer,
-        id: next.customer.id || shell.customer.id,
-        name: isGenericCustomerLabel(next.customer.name)
-          ? shell.customer.name
-          : next.customer.name,
-        customer_group:
-          next.customer.customer_group || shell.customer.customer_group,
-        territory: next.customer.territory || shell.customer.territory,
-        mobile: next.customer.mobile || shell.customer.mobile,
-        email: next.customer.email || shell.customer.email,
-        credit_limit:
-          next.customer.credit_limit ?? shell.customer.credit_limit ?? null,
-      };
-      if (!next.meta.company && shell.meta.company) {
-        next.meta = { ...next.meta, company: shell.meta.company };
-      }
-    }
-  }
-
   const partyId = String(next.customer.id || party).trim();
-  const needStmt =
-    Boolean(partyId) ||
-    needsReceivablesEnrichment(next) ||
-    needsSalesEnrichment(next);
+  const needIdentity =
+    (needsIdentityEnrichment(next) || next.customer.credit_limit == null) &&
+    !isKnownTerritoryName(party, scope);
+  const needStmt = Boolean(partyId) && needsStatementFetch(next);
 
-  if (needStmt && partyId) {
-    try {
-      const { defaultStatementFromDate } = await import("./customerStatement");
-      const stmt = await optimizedApis.getCustomerStatement({
-        customer: partyId,
-        company: params.company || next.meta.company || undefined,
-        from_date: defaultStatementFromDate(),
-        to_date: params.to_date || toIsoDate(new Date()),
-      });
-      if (stmt && typeof stmt === "object") {
-        if (__DEV__) {
-          console.log("📊 Customer statement keys:", Object.keys(stmt), {
-            total_invoiced: stmt.total_invoiced,
-            items: Array.isArray(stmt.items) ? stmt.items.length : 0,
-          });
-        }
-
-        const {
-          computeStatementOverdueFromItems,
-          reconcileStatementOverdue,
-        } = await import("./customerStatement");
-        const asOf = String(stmt.to_date || toIsoDate(new Date()));
-        const outstanding =
-          Number(
-            stmt.total_outstanding ??
-              stmt.outstanding ??
-              stmt.customer_outstanding
-          ) || null;
-        const priorOverdue = next.receivables?.overdue ?? null;
-        const overdueFromItems = computeStatementOverdueFromItems(
-          stmt.items,
-          asOf
-        );
-        const serverOverdueRaw = stmt.total_overdue ?? stmt.overdue;
-        const serverOverdue =
-          serverOverdueRaw != null &&
-          Number.isFinite(Number(serverOverdueRaw))
-            ? Number(serverOverdueRaw)
-            : null;
-        let overdue = reconcileStatementOverdue(
-          outstanding,
-          serverOverdue,
-          overdueFromItems
-        );
-        if (
-          (overdue == null || overdue === 0) &&
-          outstanding != null &&
-          outstanding > 0 &&
-          priorOverdue != null &&
-          priorOverdue > 0
-        ) {
-          overdue = Math.min(priorOverdue, outstanding);
-        }
-
-        let current = next.receivables?.current ?? null;
-        if (
-          outstanding != null &&
-          overdue != null &&
-          Number.isFinite(Number(overdue))
-        ) {
-          current = Math.max(0, Number(outstanding) - Number(overdue));
-        }
-
-        let avgMonthly = next.receivables?.avg_monthly_sales ?? null;
-        if (!hasAuthoritativeBaSales(next.sales)) {
-          const invoiced = Number(stmt.total_invoiced);
-          if (Number.isFinite(invoiced) && invoiced > 0) {
-            const from = String(stmt.from_date || params.from_date || "");
-            const to = String(stmt.to_date || params.to_date || "");
-            const months = monthsBetweenInclusive(from, to);
-            if (months > 0) avgMonthly = invoiced / months;
-          }
-        }
-
-        const avgPaid =
-          paidFromStatementItems(stmt) ??
-          next.receivables?.avg_monthly_paid ??
-          null;
-
-        if (
-          outstanding != null ||
-          overdue != null ||
-          avgMonthly != null ||
-          avgPaid != null
-        ) {
-          next.receivables = {
-            ...(next.receivables || {}),
-            outstanding:
-              outstanding != null && Number.isFinite(outstanding)
-                ? outstanding
-                : next.receivables?.outstanding ?? null,
-            overdue:
-              overdue != null && Number.isFinite(Number(overdue))
-                ? overdue
-                : next.receivables?.overdue ?? null,
-            current,
-            avg_monthly_sales: avgMonthly,
-            avg_monthly_paid: avgPaid,
-            oldest_invoice: next.receivables?.oldest_invoice ?? null,
-          };
-        }
-
-        // Statement is open AR — never replace SDB/desk sales KPIs from get_customer_360
-        if (!hasAuthoritativeBaSales(next.sales)) {
-          next.sales = applyStatementToSales(next.sales, stmt, params);
-        }
-
-        if (
-          isGenericCustomerLabel(next.customer.name) &&
-          stmt.customer
-        ) {
-          next.customer.name = String(stmt.customer);
-        }
+  const [identityShell, stmt] = await Promise.all([
+    needIdentity && party ? fetchCustomerDocShell(party) : Promise.resolve(null),
+    (async () => {
+      if (!needStmt || !partyId) return null;
+      try {
+        const { defaultStatementFromDate } = await import("./customerStatement");
+        return await optimizedApis.getCustomerStatement({
+          customer: partyId,
+          company: params.company || next.meta.company || undefined,
+          from_date: defaultStatementFromDate(),
+          to_date: params.to_date || toIsoDate(new Date()),
+        });
+      } catch (e) {
+        console.warn("⚠️ Customer statement enrich skipped:", e);
+        return null;
       }
-    } catch (e) {
-      console.warn("⚠️ Customer statement enrich skipped:", e);
+    })(),
+  ]);
+
+  if (identityShell) {
+    next.customer = {
+      ...identityShell.customer,
+      ...next.customer,
+      id: next.customer.id || identityShell.customer.id,
+      name: isGenericCustomerLabel(next.customer.name)
+        ? identityShell.customer.name
+        : next.customer.name,
+      customer_group:
+        next.customer.customer_group || identityShell.customer.customer_group,
+      territory: next.customer.territory || identityShell.customer.territory,
+      mobile: next.customer.mobile || identityShell.customer.mobile,
+      email: next.customer.email || identityShell.customer.email,
+      credit_limit:
+        next.customer.credit_limit ??
+        identityShell.customer.credit_limit ??
+        null,
+    };
+    if (!next.meta.company && identityShell.meta.company) {
+      next.meta = { ...next.meta, company: identityShell.meta.company };
     }
   }
 
-  // Avg invoice: BA sales block often omits it — fill without overwriting SDB mtd/ytd/gp
-  if (needsAvgInvoiceEnrichment(next.sales)) {
-    const avgFromSi = await fetchCustomerSalesFromInvoices({
+  if (stmt && typeof stmt === "object") {
+    if (Array.isArray(stmt.items) && stmt.items.length) {
+      statementItemsForChart = stmt.items;
+    }
+    if (__DEV__) {
+      console.log("📊 Customer statement keys:", Object.keys(stmt), {
+        total_invoiced: stmt.total_invoiced,
+        items: Array.isArray(stmt.items) ? stmt.items.length : 0,
+      });
+    }
+
+    const {
+      computeStatementOverdueFromItems,
+      reconcileStatementOverdue,
+    } = await import("./customerStatement");
+    const asOf = String(stmt.to_date || toIsoDate(new Date()));
+    const outstanding =
+      Number(
+        stmt.total_outstanding ??
+          stmt.outstanding ??
+          stmt.customer_outstanding
+      ) || null;
+    const priorOverdue = next.receivables?.overdue ?? null;
+    const overdueFromItems = computeStatementOverdueFromItems(
+      stmt.items,
+      asOf
+    );
+    const serverOverdueRaw = stmt.total_overdue ?? stmt.overdue;
+    const serverOverdue =
+      serverOverdueRaw != null && Number.isFinite(Number(serverOverdueRaw))
+        ? Number(serverOverdueRaw)
+        : null;
+    let overdue = reconcileStatementOverdue(
+      outstanding,
+      serverOverdue,
+      overdueFromItems
+    );
+    if (
+      (overdue == null || overdue === 0) &&
+      outstanding != null &&
+      outstanding > 0 &&
+      priorOverdue != null &&
+      priorOverdue > 0
+    ) {
+      overdue = Math.min(priorOverdue, outstanding);
+    }
+
+    let current = next.receivables?.current ?? null;
+    if (
+      outstanding != null &&
+      overdue != null &&
+      Number.isFinite(Number(overdue))
+    ) {
+      current = Math.max(0, Number(outstanding) - Number(overdue));
+    }
+
+    let avgMonthly = next.receivables?.avg_monthly_sales ?? null;
+    if (!hasAuthoritativeBaSales(next.sales)) {
+      const invoiced = Number(stmt.total_invoiced);
+      if (Number.isFinite(invoiced) && invoiced > 0) {
+        const from = String(stmt.from_date || params.from_date || "");
+        const to = String(stmt.to_date || params.to_date || "");
+        const months = monthsBetweenInclusive(from, to);
+        if (months > 0) avgMonthly = invoiced / months;
+      }
+    }
+
+    if (outstanding != null || overdue != null || avgMonthly != null) {
+      next.receivables = {
+        ...(next.receivables || {}),
+        outstanding:
+          outstanding != null && Number.isFinite(outstanding)
+            ? outstanding
+            : next.receivables?.outstanding ?? null,
+        overdue:
+          overdue != null && Number.isFinite(Number(overdue))
+            ? overdue
+            : next.receivables?.overdue ?? null,
+        current,
+        avg_monthly_sales: avgMonthly,
+        oldest_invoice: next.receivables?.oldest_invoice ?? null,
+      };
+    }
+
+    if (!hasAuthoritativeBaSales(next.sales)) {
+      next.sales = applyStatementToSales(next.sales, stmt, params);
+    }
+
+    if (isGenericCustomerLabel(next.customer.name) && stmt.customer) {
+      next.customer.name = String(stmt.customer);
+    }
+  }
+
+  const needSalesSi =
+    needsSalesEnrichment(next) || needsAvgInvoiceEnrichment(next.sales);
+  let salesFromInvoices: Awaited<
+    ReturnType<typeof fetchCustomerSalesFromInvoices>
+  > = null;
+
+  if (needSalesSi) {
+    salesFromInvoices = await fetchCustomerSalesFromInvoices({
       customer: String(next.customer.id || party),
       company: params.company || next.meta.company || undefined,
       from_date: params.from_date || `${new Date().getFullYear()}-01-01`,
       to_date: params.to_date || toIsoDate(new Date()),
     });
-    if (avgFromSi?.avg_invoice != null && avgFromSi.avg_invoice > 0) {
+  }
+
+  if (needsAvgInvoiceEnrichment(next.sales)) {
+    if (salesFromInvoices?.avg_invoice != null && salesFromInvoices.avg_invoice > 0) {
       next.sales = {
         ...(next.sales || {
           today: null,
@@ -1378,9 +1482,11 @@ async function enrichCustomer360FromLive(
           gp: null,
           gp_pct: null,
         }),
-        avg_invoice: avgFromSi.avg_invoice,
+        avg_invoice: salesFromInvoices.avg_invoice,
         last_invoice_date:
-          avgFromSi.last_invoice_date || next.sales?.last_invoice_date || null,
+          salesFromInvoices.last_invoice_date ||
+          next.sales?.last_invoice_date ||
+          null,
       };
     } else if (
       hasAuthoritativeBaSales(next.sales) &&
@@ -1400,66 +1506,38 @@ async function enrichCustomer360FromLive(
     }
   }
 
-  // Live SI list when Today / MTD / YTD / GP are incomplete
-  if (needsSalesEnrichment(next)) {
-    const fromInvoices = await fetchCustomerSalesFromInvoices({
-      customer: String(next.customer.id || party),
-      company: params.company || next.meta.company || undefined,
-      from_date: params.from_date || `${new Date().getFullYear()}-01-01`,
-      to_date: params.to_date || toIsoDate(new Date()),
-    });
-    if (fromInvoices) {
-      // Prefer live SI for period totals — BA often only has YTD or a partial list
-      next.sales = {
-        ...(next.sales || {}),
-        today: preferLiveSalesMetric(fromInvoices.today, next.sales?.today),
-        mtd: preferLiveSalesMetric(fromInvoices.mtd, next.sales?.mtd),
-        ytd: preferLiveSalesMetric(fromInvoices.ytd, next.sales?.ytd),
-        ytd_ly: next.sales?.ytd_ly ?? null,
-        growth_pct: next.sales?.growth_pct ?? null,
-        gp:
-          next.sales?.gp != null && next.sales.gp !== 0
-            ? next.sales.gp
-            : fromInvoices.gp ?? next.sales?.gp ?? null,
-        gp_pct:
-          next.sales?.gp_pct != null && next.sales.gp_pct !== 0
-            ? next.sales.gp_pct
-            : fromInvoices.gp_pct ?? next.sales?.gp_pct ?? null,
-        avg_invoice:
-          fromInvoices.avg_invoice ?? next.sales?.avg_invoice ?? null,
-        last_invoice_date:
-          fromInvoices.last_invoice_date ||
-          next.sales?.last_invoice_date ||
-          null,
-      };
-      if (__DEV__) {
-        console.log("📊 Customer sales from SI list:", {
-          today: next.sales.today,
-          mtd: next.sales.mtd,
-          ytd: next.sales.ytd,
-          avg: next.sales.avg_invoice,
-          gp: next.sales.gp,
-          gpPct: next.sales.gp_pct,
-        });
-      }
-    }
-  }
-
-  // Live Payment Entry avg when BA has no monthly paid figure
-  if (next.receivables?.avg_monthly_paid == null) {
-    const avgPaid = await fetchAvgMonthlyPaid({
-      customer: String(next.customer.id || party),
-      customer_name: next.customer.name,
-      company: params.company || next.meta.company || undefined,
-    });
-    if (avgPaid != null) {
-      next.receivables = {
-        ...(next.receivables || {}),
-        avg_monthly_paid: avgPaid,
-      };
-      if (__DEV__) {
-        console.log("📊 Customer avg monthly paid from PE:", avgPaid);
-      }
+  if (needsSalesEnrichment(next) && salesFromInvoices) {
+    next.sales = {
+      ...(next.sales || {}),
+      today: preferLiveSalesMetric(salesFromInvoices.today, next.sales?.today),
+      mtd: preferLiveSalesMetric(salesFromInvoices.mtd, next.sales?.mtd),
+      ytd: preferLiveSalesMetric(salesFromInvoices.ytd, next.sales?.ytd),
+      ytd_ly: next.sales?.ytd_ly ?? null,
+      growth_pct: next.sales?.growth_pct ?? null,
+      gp:
+        next.sales?.gp != null && next.sales.gp !== 0
+          ? next.sales.gp
+          : salesFromInvoices.gp ?? next.sales?.gp ?? null,
+      gp_pct:
+        next.sales?.gp_pct != null && next.sales.gp_pct !== 0
+          ? next.sales.gp_pct
+          : salesFromInvoices.gp_pct ?? next.sales?.gp_pct ?? null,
+      avg_invoice:
+        salesFromInvoices.avg_invoice ?? next.sales?.avg_invoice ?? null,
+      last_invoice_date:
+        salesFromInvoices.last_invoice_date ||
+        next.sales?.last_invoice_date ||
+        null,
+    };
+    if (__DEV__) {
+      console.log("📊 Customer sales from SI list:", {
+        today: next.sales.today,
+        mtd: next.sales.mtd,
+        ytd: next.sales.ytd,
+        avg: next.sales.avg_invoice,
+        gp: next.sales.gp,
+        gpPct: next.sales.gp_pct,
+      });
     }
   }
 
@@ -1471,18 +1549,70 @@ async function enrichCustomer360FromLive(
     to_date: params.to_date,
   });
 
-  if (
-    next.receivables?.avg_monthly_paid == null &&
-    collectionSeriesHasValue(next.charts?.collection)
-  ) {
-    const nums = (next.charts!.collection || []).filter(
-      (n): n is number => typeof n === "number" && Number.isFinite(n)
+  if (statementItemsForChart?.length && next.charts?.sales?.length) {
+    const end = params.to_date ? new Date(params.to_date) : new Date();
+    const endSafe = Number.isNaN(end.getTime()) ? new Date() : end;
+    const monthCount = endSafe.getMonth() + 1;
+    const stmtSales = monthlySalesBucketsFromStatementItems(
+      statementItemsForChart,
+      monthCount,
+      endSafe.getFullYear()
     );
-    if (nums.length) {
+    const mergedSales = mergeStatementSalesIntoSeries(
+      next.charts.sales,
+      stmtSales
+    );
+    if (__DEV__) {
+      const octIdx = endSafe.getMonth();
+      if (
+        Math.abs((mergedSales[octIdx] ?? 0) - (next.charts.sales[octIdx] ?? 0)) >
+        1
+      ) {
+        console.log("📊 Customer Oct sales from statement merge:", {
+          was: next.charts.sales[octIdx],
+          now: mergedSales[octIdx],
+          stmtOct: stmtSales[octIdx],
+        });
+      }
+    }
+    next.charts = { ...next.charts, sales: mergedSales };
+  }
+
+  const toDatePaid = params.to_date || toIsoDate(new Date());
+  if (next.charts?.collection?.length) {
+    const avgPaidFromChart = computeCustomerAvgMonthlyPaid(
+      next.charts.collection,
+      toDatePaid
+    );
+    next.receivables = { ...(next.receivables || {}) };
+    const prevPaid = next.receivables.avg_monthly_paid;
+    next.receivables.avg_monthly_paid = avgPaidFromChart;
+    if (
+      __DEV__ &&
+      prevPaid != null &&
+      avgPaidFromChart != null &&
+      Math.abs(prevPaid - avgPaidFromChart) > 1
+    ) {
+      console.log("📊 Customer avg monthly paid from YTD chart:", {
+        was: prevPaid,
+        now: avgPaidFromChart,
+        collection: next.charts.collection,
+      });
+    }
+  } else if (next.receivables?.avg_monthly_paid == null) {
+    const avgPaidPe = await fetchAvgMonthlyPaid({
+      customer: String(next.customer.id || party),
+      customer_name: next.customer.name,
+      company: params.company || next.meta.company || undefined,
+    });
+    if (avgPaidPe != null) {
       next.receivables = {
         ...(next.receivables || {}),
-        avg_monthly_paid: nums.reduce((a, b) => a + b, 0) / nums.length,
+        avg_monthly_paid: avgPaidPe,
       };
+      if (__DEV__) {
+        console.log("📊 Customer avg monthly paid from PE (no chart):", avgPaidPe);
+      }
     }
   }
 
@@ -1524,58 +1654,42 @@ async function enrichCustomer360FromLive(
     }
   }
 
-  // Avg monthly sales = YTD net ÷ months (BA often sends avg_invoice here by mistake)
-  const avgMonthlyFromYtd = computeCustomerAvgMonthlySales(
-    next.sales?.ytd,
-    params.to_date || toIsoDate(new Date())
-  );
-  if (avgMonthlyFromYtd != null) {
+  const toDateSales = params.to_date || toIsoDate(new Date());
+  if (next.charts?.sales?.length) {
+    const avgFromChart = computeCustomerAvgMonthlySalesFromChart(
+      next.charts.sales,
+      toDateSales
+    );
     next.receivables = { ...(next.receivables || {}) };
     const prev = next.receivables.avg_monthly_sales;
-    next.receivables.avg_monthly_sales = avgMonthlyFromYtd;
-    if (__DEV__ && prev != null && Math.abs(prev - avgMonthlyFromYtd) > 1) {
-      console.log("📊 Customer avg monthly sales from YTD:", {
+    next.receivables.avg_monthly_sales = avgFromChart;
+    if (
+      __DEV__ &&
+      prev != null &&
+      avgFromChart != null &&
+      Math.abs(prev - avgFromChart) > 1
+    ) {
+      console.log("📊 Customer avg monthly sales from YTD chart:", {
         was: prev,
-        now: avgMonthlyFromYtd,
-        ytd: next.sales?.ytd,
-        avgInvoice: next.sales?.avg_invoice,
+        now: avgFromChart,
+        sales: next.charts.sales,
+        salesYtdKpi: next.sales?.ytd,
       });
     }
-  } else if (next.receivables || next.sales || next.charts) {
-    next.receivables = { ...(next.receivables || {}) };
-    if (
-      next.receivables.avg_monthly_sales == null &&
-      Array.isArray(next.charts?.sales) &&
-      next.charts.sales.length
-    ) {
-      const nums = next.charts.sales.filter(
-        (n): n is number => typeof n === "number" && Number.isFinite(n)
-      );
-      if (nums.length) {
-        next.receivables.avg_monthly_sales =
-          nums.reduce((a, b) => a + b, 0) / nums.length;
-      }
+  } else {
+    const avgMonthlyFromYtd = computeCustomerAvgMonthlySales(
+      next.sales?.ytd,
+      toDateSales
+    );
+    if (avgMonthlyFromYtd != null) {
+      next.receivables = { ...(next.receivables || {}) };
+      next.receivables.avg_monthly_sales = avgMonthlyFromYtd;
     }
   }
 
-  if (next.receivables || next.sales || next.charts) {
-    next.receivables = { ...(next.receivables || {}) };
-    if (
-      next.receivables.avg_monthly_paid == null &&
-      Array.isArray(next.charts?.collection) &&
-      next.charts.collection.length
-    ) {
-      const nums = next.charts.collection.filter(
-        (n): n is number => typeof n === "number" && Number.isFinite(n)
-      );
-      if (nums.length) {
-        next.receivables.avg_monthly_paid =
-          nums.reduce((a, b) => a + b, 0) / nums.length;
-      }
-    }
-  }
+  params.onPartial?.(applyQuickCustomer360Metrics(next, params.to_date));
 
-  await reconcileSuspiciousSalesGp(next, params, party);
+  await reconcileSuspiciousSalesGp(next, params, party, salesFromInvoices);
 
   return next;
 }
@@ -1658,15 +1772,143 @@ export async function searchCustomers(
   }
 }
 
+/** Instant UI when opening profile from receivables territory list row. */
+/** Merge a partial API payload into cached profile (drill seed + streaming BA). */
+export function mergeCustomer360Partial(
+  prev: Customer360 | undefined,
+  next: Customer360
+): Customer360 {
+  if (!prev) return next;
+  const charts =
+    next.charts?.months?.length && next.charts.sales?.length
+      ? next.charts
+      : prev.charts ?? next.charts;
+  const profileSource =
+    next.meta?.profile_source === "customer_360" ||
+    next.sales != null ||
+    next.charts?.months?.length
+      ? "customer_360"
+      : next.meta?.profile_source ?? prev.meta?.profile_source;
+
+  return {
+    ...prev,
+    ...next,
+    meta: {
+      ...prev.meta,
+      ...next.meta,
+      ...(profileSource ? { profile_source: profileSource } : {}),
+    },
+    customer: { ...prev.customer, ...next.customer },
+    sales: next.sales ?? prev.sales,
+    receivables: {
+      ...(prev.receivables || {}),
+      ...(next.receivables || {}),
+    },
+    orders: next.orders ?? prev.orders,
+    activity: next.activity ?? prev.activity,
+    charts,
+    statement_pdf: next.statement_pdf ?? prev.statement_pdf,
+  };
+}
+
+export function applyQuickCustomer360Metrics(
+  data: Customer360,
+  toDate?: string
+): Customer360 {
+  const to = toDate || toIsoDate(new Date());
+  if (!data.receivables && !data.sales?.ytd && !data.charts?.sales?.length) {
+    return data;
+  }
+  const receivables = { ...(data.receivables || {}) };
+  if (receivables.avg_monthly_sales == null) {
+    const fromChart = data.charts?.sales?.length
+      ? computeCustomerAvgMonthlySalesFromChart(data.charts.sales, to)
+      : null;
+    if (fromChart != null) {
+      receivables.avg_monthly_sales = fromChart;
+    } else if (data.sales?.ytd != null) {
+      receivables.avg_monthly_sales = computeCustomerAvgMonthlySales(
+        data.sales.ytd,
+        to
+      );
+    }
+  }
+  if (receivables.avg_monthly_paid == null && data.charts?.collection?.length) {
+    const fromColl = computeCustomerAvgMonthlyPaid(data.charts.collection, to);
+    if (fromColl != null) {
+      receivables.avg_monthly_paid = fromColl;
+    }
+  }
+  return { ...data, receivables };
+}
+
+export function buildCustomer360DrillSeed(
+  row: AnalysisRow,
+  company?: string
+): Customer360 {
+  const id = String(
+    row.meta?.customer_id ??
+      row.meta?.customer ??
+      row.id ??
+      row.label ??
+      ""
+  ).trim();
+  const name = String(row.label || id).trim() || "Customer";
+  const outstanding = rowOutstanding(row);
+  const overdue = rowOverdueAmount(row);
+  const current =
+    outstanding > 0 && overdue >= 0
+      ? Math.max(0, outstanding - overdue)
+      : null;
+  const territory = String(
+    row.meta?.territory ??
+      (row.meta?.cells as Record<string, unknown> | undefined)?.territory ??
+      ""
+  ).trim();
+
+  return {
+    meta: {
+      currency: "SAR",
+      company: company || "",
+      profile_source: "receivables_drill_seed",
+    },
+    customer: {
+      id: id || name,
+      name,
+      territory: territory || undefined,
+      customer_group: row.meta?.customer_group as string | undefined,
+    },
+    receivables: {
+      outstanding: outstanding > 0 ? outstanding : null,
+      overdue: overdue > 0 ? overdue : null,
+      current,
+      avg_monthly_sales: null,
+      avg_monthly_paid: null,
+      oldest_invoice: null,
+    },
+    sales: null,
+    orders: null,
+    activity: null,
+    charts: null,
+    statement_pdf: null,
+  };
+}
+
 export async function fetchCustomer360(params: {
   customer: string;
   company?: string;
   from_date?: string;
   to_date?: string;
+  /** Skip frappe.client.get before get_customer_360 (receivables list drill). */
+  trust_party?: boolean;
+  /** Push BA / chart progress to React Query while enrich finishes. */
+  onPartial?: (data: Customer360) => void;
 }): Promise<Customer360> {
   const state = useAuthStore.getState();
   const cfg = state.mobileConfig;
-  const party = await resolveCustomerParty(params.customer);
+  const party = await resolveCustomerParty(params.customer, {
+    trustAsErpName: Boolean(params.trust_party),
+  });
 
   const demo = demoDataOnlyWhenNoServer(() =>
     getDemoCustomer360(party)
@@ -1717,7 +1959,14 @@ export async function fetchCustomer360(params: {
             : null,
       });
     }
-    const normalized = normalizeCustomer360(unwrapped);
+    let normalized = applyQuickCustomer360Metrics(
+      normalizeCustomer360(unwrapped),
+      params.to_date
+    );
+    params.onPartial?.({
+      ...normalized,
+      meta: { ...normalized.meta, profile_source: "customer_360" },
+    });
     if (__DEV__) {
       console.log("📊 Customer 360 normalized:", {
         name: normalized.customer.name,
@@ -1739,6 +1988,7 @@ export async function fetchCustomer360(params: {
       company,
       from_date: params.from_date,
       to_date: params.to_date,
+      onPartial: params.onPartial,
     });
     if (__DEV__) {
       console.log("📊 Customer 360 after enrich:", {
@@ -1750,6 +2000,10 @@ export async function fetchCustomer360(params: {
         avgInvoice: enriched.sales?.avg_invoice,
       });
     }
+    enriched.meta = {
+      ...enriched.meta,
+      profile_source: "customer_360",
+    };
     return enriched;
   };
 
@@ -1779,14 +2033,21 @@ export async function fetchCustomer360(params: {
   // Master data only (name/contact) from live Customer doctype — no fake KPIs
   const shell = await fetchCustomerDocShell(party);
   if (shell) {
-    return enrichCustomer360FromLive(shell, {
+    params.onPartial?.(shell);
+    const enriched = await enrichCustomer360FromLive(shell, {
       customer: party,
       company:
         params.company ||
         resolveCompanyName(state.permissions.scope?.company),
       from_date: params.from_date,
       to_date: params.to_date,
+      onPartial: params.onPartial,
     });
+    enriched.meta = {
+      ...enriched.meta,
+      profile_source: "customer_360",
+    };
+    return enriched;
   }
   throw new BaApiUnavailableError("get_customer_360");
 }

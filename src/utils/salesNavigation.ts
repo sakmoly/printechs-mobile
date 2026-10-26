@@ -61,7 +61,7 @@ export function openSalesWidgetList(scope: SalesWidgetListScope): void {
   if (!scope.widgetKey?.trim()) return;
   const territory = String(scope.selectedTerritory || "").trim();
   router.push({
-    pathname: "/(tabs)/sales-widget-list",
+    pathname: "/more/sales-widget-list",
     params: {
       widget_key: scope.widgetKey,
       title: scope.title || "",

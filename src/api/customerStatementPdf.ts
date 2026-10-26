@@ -65,15 +65,30 @@ export type CustomerStatementPdfParams = {
   statementPdfHint?: Customer360StatementPdfHint | null;
   /** When true, reject header-only PDFs and try other payloads / clear cache. */
   expectOpenStatementLines?: boolean;
-  /** Skip session cache (e.g. after backend deploy). */
+  /**
+   * Skip session cache and use a fresh ERP fetch + download (default **true**).
+   * Set `false` only for dev perf — sharing must always see current outstanding.
+   */
   bypassPdfCache?: boolean;
 };
 
 const PDF_API_TIMEOUT_MS = 120_000;
-/** Re-share same customer/date without re-hitting ERP. */
+/** Opt-in session cache when bypassPdfCache === false. */
 const STATEMENT_PDF_CACHE_MS = 15 * 60 * 1000;
 /** Bump when PDF accept rules change (invalidates stale letterhead-only cache). */
-const STATEMENT_PDF_CACHE_VERSION = "v7";
+const STATEMENT_PDF_CACHE_VERSION = "v8";
+
+function statementPdfUsesSessionCache(
+  params: CustomerStatementPdfParams
+): boolean {
+  return params.bypassPdfCache === false;
+}
+
+/** Avoid CDN / proxy serving an old PDF for the same file_url path. */
+function appendCacheBustQuery(url: string): string {
+  const t = String(Date.now());
+  return url.includes("?") ? `${url}&_=${t}` : `${url}?_=${t}`;
+}
 
 type CachedStatementPdf = {
   uri: string;
@@ -492,8 +507,8 @@ async function downloadStatementPdfFromUrl(
   token: string
 ): Promise<string | null> {
   const attempts = [
-    frappeDownloadUrl(serverUrl, fileUrl),
-    toAbsoluteFileUrl(serverUrl, fileUrl),
+    appendCacheBustQuery(frappeDownloadUrl(serverUrl, fileUrl)),
+    appendCacheBustQuery(toAbsoluteFileUrl(serverUrl, fileUrl)),
   ];
   const seen = new Set<string>();
   for (const downloadUrl of attempts) {
@@ -832,7 +847,11 @@ export async function downloadCustomerStatementPdf(
     }
   );
   const pdfPaths = buildStatementPdfPathOrder(params.statementPdfHint);
-  const filename = `Statement_${sanitizeFilenamePart(resolvedCustomer)}_${range.to_date}.pdf`;
+  const useSessionCache = statementPdfUsesSessionCache(params);
+  const filenameBase = `Statement_${sanitizeFilenamePart(resolvedCustomer)}_${range.to_date}`;
+  const filename = useSessionCache
+    ? `${filenameBase}.pdf`
+    : `${filenameBase}_${Date.now()}.pdf`;
   const expectOpenStatementLines =
     params.expectOpenStatementLines !== undefined
       ? Boolean(params.expectOpenStatementLines)
@@ -841,7 +860,7 @@ export async function downloadCustomerStatementPdf(
   const cacheKey = statementPdfCacheKey(resolvedCustomer, company, range.to_date);
   const cached = statementPdfCache.get(cacheKey);
   if (
-    !params.bypassPdfCache &&
+    useSessionCache &&
     cached &&
     Date.now() - cached.cachedAt < STATEMENT_PDF_CACHE_MS &&
     (await isPdfFileUri(cached.uri)) &&
@@ -891,8 +910,9 @@ export async function downloadCustomerStatementPdf(
       );
     }
     if (
-      serverPdf.serverSoaVerified ||
-      (await pdfLikelyHasStatementBody(serverPdf.uri)) !== false
+      useSessionCache &&
+      (serverPdf.serverSoaVerified ||
+        (await pdfLikelyHasStatementBody(serverPdf.uri)) !== false)
     ) {
       statementPdfCache.set(cacheKey, {
         uri: serverPdf.uri,

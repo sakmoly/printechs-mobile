@@ -22,6 +22,7 @@ import {
   type ResolvedHubItem,
 } from "./resolveHubItems";
 import { resolveTabVisibility, type TabVisibility } from "./resolveTabs";
+import { dashboardBoardPath } from "./dashboardRoutes";
 
 export type SystemScreenId =
   | "login"
@@ -140,7 +141,7 @@ export function getModuleRoute(key: string): string | null {
     exceptions: "sales_attention",
   };
   const boardId = aliases[id.toLowerCase()] || id;
-  return `/dashboard-board/${encodeURIComponent(boardId)}`;
+  return dashboardBoardPath(boardId);
 }
 
 export function getModuleLabel(

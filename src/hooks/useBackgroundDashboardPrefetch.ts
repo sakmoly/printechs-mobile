@@ -85,30 +85,34 @@ export function useBackgroundDashboardPrefetch() {
         );
       }
 
-      const boards = DASHBOARD_BOARD_IDS.filter((id) => id !== "home");
       const prefetchFilters =
         defaultTerritory !== ALL_TERRITORIES && branchFilters
           ? branchFilters
           : undefined;
 
-      await Promise.allSettled(
-        ["home", ...boards].map(async (dashboard_id) => {
-          const params = boardPrefetchParams(
-            dashboard_id,
-            company,
-            period,
-            prefetchFilters
-          );
-          const queryKey = dashboardBoardQueryKey(params);
-          if (queryClient.getQueryData(queryKey)) return;
+      const prefetchOne = async (dashboard_id: string) => {
+        const params = boardPrefetchParams(
+          dashboard_id,
+          company,
+          period,
+          prefetchFilters
+        );
+        const queryKey = dashboardBoardQueryKey(params);
+        if (queryClient.getQueryData(queryKey)) return;
+        await queryClient.prefetchQuery({
+          queryKey,
+          queryFn: () =>
+            fetchDashboardBoardData({ ...params, refresh: false }),
+          staleTime: DASHBOARD_TERRITORY_STALE_MS,
+        });
+      };
 
-          return queryClient.prefetchQuery({
-            queryKey,
-            queryFn: () =>
-              fetchDashboardBoardData({ ...params, refresh: false }),
-            staleTime: DASHBOARD_TERRITORY_STALE_MS,
-          });
-        })
+      await prefetchOne("home");
+      await prefetchOne("sales_overview");
+      await Promise.allSettled(
+        DASHBOARD_BOARD_IDS.filter(
+          (id) => id !== "home" && id !== "sales_overview"
+        ).map((id) => prefetchOne(id))
       );
 
       logger.debug("[prefetch] dashboard boards cache warmed", {

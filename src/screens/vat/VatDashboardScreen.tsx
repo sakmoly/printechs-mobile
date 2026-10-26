@@ -241,7 +241,7 @@ export function VatDashboardScreen({ title, subtitle }: Props) {
         drillQueryParams
       );
       router.push({
-        pathname: "/(tabs)/vat-detail",
+        pathname: "/more/vat-detail",
         params: {
           bucketKey: bucket.key,
           title: bucket.title,
@@ -295,7 +295,7 @@ export function VatDashboardScreen({ title, subtitle }: Props) {
   const loading = !companyReady || !accessProfileLoaded || isLoading;
 
   return (
-    <SafeScreen aboveTabBar includeTop={false} style={styles.container}>
+    <SafeScreen includeTop={false} style={styles.container}>
       <View
         style={[
           styles.appBar,
@@ -311,7 +311,7 @@ export function VatDashboardScreen({ title, subtitle }: Props) {
           <ScreenHeaderNav
             color={VAT.title}
             buttonBackground="#f1f5f9"
-            showHome={false}
+            showHome
           />
           <View style={styles.appBarText}>
             <Text style={styles.appBarTitle} numberOfLines={1}>

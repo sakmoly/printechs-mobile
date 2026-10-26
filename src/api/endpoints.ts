@@ -125,6 +125,8 @@ export const ERP_ANALYSIS = {
     getTrends: "/api/method/erp_analysis.receivables.get_receivables_trends",
     getTerritoryReceivables:
       "/api/method/erp_analysis.receivables.get_territory_receivables",
+    getTerritoryReceivablesList:
+      "/api/method/erp_analysis.receivables.get_territory_receivables_list",
     getCustomerStatement:
       "/api/method/erp_analysis.receivables.get_customer_statement",
     getStatementBranding:

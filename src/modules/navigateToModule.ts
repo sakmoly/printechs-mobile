@@ -5,6 +5,11 @@
 import { router } from "expo-router";
 import { Alert } from "react-native";
 import { getModuleRoute, getRegistryEntry } from "./navigation";
+import {
+  boardKeyFromHubRoute,
+  navigateTabsDrill,
+  pushDashboardBoard,
+} from "./dashboardRoutes";
 
 export function navigateToModule(key: string): boolean {
   const entry = getRegistryEntry(key);
@@ -17,6 +22,11 @@ export function navigateToModule(key: string): boolean {
   }
   const route = getModuleRoute(key);
   if (!route) return false;
-  router.push(route as any);
+  const boardKey = boardKeyFromHubRoute(route);
+  if (boardKey) {
+    pushDashboardBoard(boardKey);
+    return true;
+  }
+  navigateTabsDrill(route);
   return true;
 }

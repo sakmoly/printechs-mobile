@@ -443,7 +443,6 @@ export async function generateLocalStatementPdfFile(
     html,
     width: 595,
     height: 842,
-    orientation: Print.Orientation.portrait,
     margins: {
       top: 28,
       bottom: 18,

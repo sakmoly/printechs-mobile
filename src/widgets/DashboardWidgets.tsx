@@ -175,7 +175,7 @@ function SingleWidgetHost({
 
   const openAnalysis = (dim: string, met?: string) => {
     router.push({
-      pathname: "/generic-analysis",
+      pathname: "/more/generic-analysis",
       params: {
         dimension: dim || activeDimension,
         metric: met || metric,

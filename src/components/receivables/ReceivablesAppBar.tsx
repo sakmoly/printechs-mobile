@@ -38,7 +38,7 @@ export function ReceivablesAppBar({ title, subtitle, onFilterPress }: Props) {
         <ScreenHeaderNav
           color={RECEIVABLES.title}
           buttonBackground="#f1f5f9"
-          showHome={false}
+          showHome
         />
         <View style={styles.titles}>
           <Text style={styles.title} numberOfLines={1}>
