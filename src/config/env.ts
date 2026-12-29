@@ -37,7 +37,6 @@ export const getEnv = (): Env => {
 
   try {
     const raw = getRawEnv();
-    console.log("🔧 Environment config:", raw);
 
     const parsed = envSchema.safeParse(raw);
 
@@ -47,7 +46,6 @@ export const getEnv = (): Env => {
     }
 
     cachedEnv = parsed.data;
-    console.log("✅ Environment config loaded successfully:", cachedEnv);
     return cachedEnv;
   } catch (error) {
     console.error("❌ Error loading environment config:", error);
