@@ -15,6 +15,7 @@ import { useBootstrapStore } from "../../store/bootstrap";
 import { useDashboardScope } from "../../hooks/useDashboardScope";
 import { SafeScreen } from "../../components/SafeScreen";
 import { HomeAppBar } from "../../components/home/HomeAppBar";
+import { ProductEntry } from "../../components/ProductEntry";
 import { HomeFilterBar } from "../../components/home/HomeFilterBar";
 import type {
   CompareMode,
@@ -152,7 +153,7 @@ export function HomeDashboardScreen({
       accessProfileLoaded,
       isLoading,
       isFetching,
-      hasContent,
+      hasContent: Boolean(hasContent),
     },
     {
       boardName: "home dashboard",
@@ -199,6 +200,7 @@ export function HomeDashboardScreen({
           />
         }
       >
+        <ProductEntry />
         {loadState.showLoading ? (
           <DashboardLoadingPanel
             title={loadState.title}

@@ -23,6 +23,7 @@
       "icon": "./assets/icon.png",
       "infoPlist": {
         "NSCameraUsageDescription": "This app needs access to camera to scan QR codes",
+        "NSMicrophoneUsageDescription": "Record a product question for transcription.",
         "NSPhotoLibraryUsageDescription": "This app needs access to photo library to select images",
         "NSLocationWhenInUseUsageDescription": "This app needs location access for territory-based features",
         "NSUserNotificationsUsageDescription": "This app needs notification permission to send you important alerts",
@@ -49,6 +50,7 @@
       "versionCode": 13,
       "permissions": [
         "CAMERA",
+        "RECORD_AUDIO",
         "READ_EXTERNAL_STORAGE",
         "WRITE_EXTERNAL_STORAGE",
         "INTERNET",
@@ -62,6 +64,8 @@
     },
     "scheme": "erpnext",
     "plugins": [
+      ["expo-audio", {"microphonePermission": "Record a product question for transcription.", "enableBackgroundPlayback": false}],
+      ["expo-camera", {"cameraPermission": "Scan a product barcode.", "recordAudioAndroid": false}],
       "expo-router",
       "expo-secure-store",
       [
